@@ -583,7 +583,8 @@ impl<'a, W: Write> Archiver<'a, W> {
                     &src_path,
                     &rel_path,
                     include.depth(),
-                    // Warn if the implicit depth limit for these paths is in use.
+                    // Warn if the implicit depth limit for these paths is in
+                    // use, or if paths within them are skipped.
                     true,
                     callback,
                 )?;
@@ -652,7 +653,7 @@ impl<'a, W: Write> Archiver<'a, W> {
         src_path: &Utf8Path,
         rel_path: &Utf8Path,
         limit: RecursionDepth,
-        warn_on_exceed_depth: bool,
+        warn_on_skip: bool,
         callback: &mut F,
     ) -> Result<(), ArchiveCreateError>
     where
@@ -677,6 +678,31 @@ impl<'a, W: Write> Archiver<'a, W> {
                  (depth: {depth})",
             );
 
+            // Dereference symlinks, but skip symlinks to directories: a real
+            // directory in place of the link breaks tools that manage it, such
+            // as Cargo's `.dSYM` uplift on macOS. This also rules out cycles.
+            let metadata = if metadata.is_symlink() {
+                let target_metadata =
+                    fs::metadata(&src_path).map_err(|error| ArchiveCreateError::InputFileRead {
+                        step,
+                        path: src_path.clone(),
+                        is_dir: None,
+                        error,
+                    })?;
+                if target_metadata.is_dir() {
+                    callback(ArchiveEvent::SymlinkToDirectory {
+                        step,
+                        path: &src_path,
+                        warn: warn_on_skip,
+                    })
+                    .map_err(ArchiveCreateError::ReporterIo)?;
+                    continue;
+                }
+                target_metadata
+            } else {
+                metadata
+            };
+
             if metadata.is_dir() {
                 // Check the recursion limit.
                 if depth.is_zero() {
@@ -684,7 +710,7 @@ impl<'a, W: Write> Archiver<'a, W> {
                         step,
                         path: &src_path,
                         limit: limit.unwrap_finite(),
-                        warn: warn_on_exceed_depth,
+                        warn: warn_on_skip,
                     })
                     .map_err(ArchiveCreateError::ReporterIo)?;
                     continue;
@@ -726,7 +752,7 @@ impl<'a, W: Write> Archiver<'a, W> {
                         metadata,
                     ));
                 }
-            } else if metadata.is_file() || metadata.is_symlink() {
+            } else if metadata.is_file() {
                 self.append_file(step, &src_path, &rel_path)?;
             } else {
                 // Don't archive other kinds of files.
