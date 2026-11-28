@@ -1460,6 +1460,27 @@ archive.include = [
     }
 }
 
+/// Symlinks to files found within included directories are archived as files.
+#[cfg(unix)]
+#[test]
+fn test_run_from_archive_with_symlink_includes() {
+    let env_info = set_env_vars_for_test();
+
+    let config = r#"
+[profile.default]
+archive.include = [
+    { path = "symlink-parent", relative-to = "target" },
+]"#;
+    let (_p1, archive_file) = create_archive(&env_info, config, false, "archive_symlink_includes")
+        .expect("archive succeeded");
+    let (_p2, extracted_target, _output) =
+        nextest_from_archive(&env_info, &archive_file, "list", NextestExitCode::OK);
+
+    let contents = std::fs::read_to_string(extracted_target.join(NESTED_FILE_SYMLINK))
+        .expect("symlink to a file archived as a file");
+    assert_eq!(contents, "a test string");
+}
+
 #[test]
 fn test_run_from_archive_with_missing_includes() {
     let env_info = set_env_vars_for_test();
@@ -1657,6 +1678,24 @@ const TOP_LEVEL_FILE: &str = "top-level-file.txt";
 const TOP_LEVEL_DIR: &str = "top-level-dir";
 const TOP_LEVEL_DIR_OTHER_FILE: &str = "top-level-dir/other-file.txt";
 
+#[cfg(unix)]
+const NESTED_FILE_SYMLINK: &str = "symlink-parent/file-link";
+
+/// Creates a symlink to `TOP_LEVEL_FILE` within `symlink-parent`.
+///
+/// Creating symlinks on Windows requires extra privileges, so this is Unix-only.
+#[cfg(unix)]
+fn create_include_symlinks(target_dir: &Utf8Path) {
+    use std::os::unix::fs::symlink;
+
+    std::fs::create_dir(target_dir.join("symlink-parent")).unwrap();
+    symlink(
+        Utf8Path::new("..").join(TOP_LEVEL_FILE),
+        target_dir.join(NESTED_FILE_SYMLINK),
+    )
+    .unwrap();
+}
+
 fn create_archive(
     env_info: &TestEnvInfo,
     config_contents: &str,
@@ -1701,6 +1740,9 @@ fn create_archive_with_args(
     let top_level_dir_other_file = p.target_dir().join(TOP_LEVEL_DIR_OTHER_FILE);
     std::fs::create_dir(top_level_dir).unwrap();
     std::fs::write(top_level_dir_other_file, "a test string").unwrap();
+
+    #[cfg(unix)]
+    create_include_symlinks(p.target_dir());
 
     // This produces a warning.
     std::fs::create_dir_all(p.target_dir().join(DIR_AT_DEPTH_0)).unwrap();
