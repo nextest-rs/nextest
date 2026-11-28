@@ -100,9 +100,10 @@ archive.include = [
 - `on-missing` — What to do if `path` is missing. One of `"warn"` (default), `"ignore"`, or
   `"error"`.
 
-Archives only contain regular files and directories. Within an included directory, a symbolic link
-to a file is archived as that file, and a symbolic link to a directory is skipped with a warning, so
-that extracting the archive doesn't put a real directory where a tool such as Cargo expects a link.
+Archives only contain regular files and directories. If `path` is a symbolic link, it is archived as
+the file or directory it points to. Within an included directory, a symbolic link to a file is
+archived as that file, and a symbolic link to a directory is skipped with a warning, so that
+extracting the archive doesn't put a real directory where a tool such as Cargo expects a link.
 
 > NOTE: The following features are not currently supported:
 >

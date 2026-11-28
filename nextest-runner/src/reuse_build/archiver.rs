@@ -408,7 +408,10 @@ impl<'a, W: Write> Archiver<'a, W> {
                 // Archive include paths are joined with the target directory.
                 let src_path = self.path_mapper.map_target_path(src_path);
 
-                match src_path.symlink_metadata() {
+                // Follow symlinks, so that an include path that is a symlink is
+                // treated as what it points to, and a dangling symlink is
+                // treated as missing.
+                match src_path.metadata() {
                     Ok(metadata) => {
                         if metadata.is_dir() {
                             if include.depth().is_zero() {
@@ -419,7 +422,7 @@ impl<'a, W: Write> Archiver<'a, W> {
                             } else {
                                 Some(Ok((include, src_path)))
                             }
-                        } else if metadata.is_file() || metadata.is_symlink() {
+                        } else if metadata.is_file() {
                             Some(Ok((include, src_path)))
                         } else {
                             filter_map_err(callback(ArchiveEvent::UnknownFileType {
@@ -659,9 +662,10 @@ impl<'a, W: Write> Archiver<'a, W> {
     where
         F: for<'b> FnMut(ArchiveEvent<'b>) -> io::Result<()>,
     {
-        // Within the loop, the metadata will be part of the directory entry.
+        // Follow symlinks for the root, which was requested by name, unlike
+        // symlinks to directories found within the walk.
         let metadata =
-            fs::symlink_metadata(src_path).map_err(|error| ArchiveCreateError::InputFileRead {
+            fs::metadata(src_path).map_err(|error| ArchiveCreateError::InputFileRead {
                 step,
                 path: src_path.to_owned(),
                 is_dir: None,
