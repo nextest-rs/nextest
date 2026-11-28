@@ -397,7 +397,12 @@ impl ProgressBarState {
                 ..
             } => {
                 self.remove_test(test_instance);
-                if let Some(running_tests) = &mut self.running_tests {
+                // If the run is already cancelled, the unit exits after the
+                // delay without sending a TestFinished event, so there is
+                // nothing to wait for.
+                if self.stats.cancel_reason.is_none()
+                    && let Some(running_tests) = &mut self.running_tests
+                {
                     running_tests.push(RunningTest {
                         binary_id: test_instance.binary_id.clone(),
                         test_name: test_instance.test_name.to_owned(),
@@ -475,6 +480,14 @@ impl ProgressBarState {
                     current_stats.cancel_reason,
                     styles,
                 ));
+
+                // Units waiting out a retry delay don't start another attempt
+                // once the run is cancelled, and exit without sending a
+                // TestFinished event. Drop their rows now, since nothing else
+                // will.
+                if let Some(running_tests) = &mut self.running_tests {
+                    running_tests.retain(|rt| !matches!(rt.status, RunningTestStatus::Delay(_)));
+                }
             }
             _ => {}
         }
@@ -1287,6 +1300,133 @@ mod tests {
         // Verify that the output reflects the updated stats.
         let msg = state.progress_bar_msg(&styles);
         insta::assert_snapshot!(msg, @"2 running, 3 passed, 2 failed, 0 skipped");
+    }
+
+    fn attempt_failed_will_retry_event<'a>(test_instance: TestInstanceId<'a>) -> TestEvent<'a> {
+        TestEvent {
+            timestamp: Local::now().fixed_offset(),
+            elapsed: Duration::ZERO,
+            kind: TestEventKind::TestAttemptFailedWillRetry {
+                stress_index: None,
+                test_instance,
+                run_status: ExecuteStatus {
+                    retry_data: RetryData {
+                        attempt: 1,
+                        total_attempts: 2,
+                    },
+                    output: make_test_output(),
+                    result: ExecutionResultDescription::Fail {
+                        failure: FailureDescription::ExitCode { code: 1 },
+                        leaked: false,
+                    },
+                    start_time: Local::now().fixed_offset(),
+                    time_taken: Duration::from_secs(1),
+                    is_slow: false,
+                    delay_before_start: Duration::ZERO,
+                    error_summary: None,
+                    output_error_slice: None,
+                },
+                delay_before_next_attempt: Duration::from_secs(30),
+                failure_output: TestOutputDisplay::Never,
+                running: 1,
+            },
+        }
+    }
+
+    fn run_begin_cancel_event<'a>(reason: CancelReason) -> TestEvent<'a> {
+        TestEvent {
+            timestamp: Local::now().fixed_offset(),
+            elapsed: Duration::ZERO,
+            kind: TestEventKind::RunBeginCancel {
+                setup_scripts_running: 0,
+                current_stats: RunStats {
+                    initial_run_count: 1,
+                    cancel_reason: Some(reason),
+                    ..RunStats::default()
+                },
+                running: 1,
+            },
+        }
+    }
+
+    fn started_event<'a>(test_instance: TestInstanceId<'a>) -> TestEvent<'a> {
+        TestEvent {
+            timestamp: Local::now().fixed_offset(),
+            elapsed: Duration::ZERO,
+            kind: TestEventKind::TestStarted {
+                stress_index: None,
+                test_instance,
+                slot_assignment: global_slot_assignment(0),
+                current_stats: RunStats {
+                    initial_run_count: 1,
+                    ..RunStats::default()
+                },
+                running: 1,
+                command_line: vec![],
+            },
+        }
+    }
+
+    /// A unit that is cancelled during a retry delay exits without a
+    /// TestFinished event, so its DELAY row must be dropped on cancellation.
+    #[test]
+    fn cancel_during_retry_delay_removes_delay_row() {
+        let styles = Styles::default();
+        let binary_id = RustBinaryId::new("test-binary");
+        let test_name = TestCaseName::new("test_name");
+        let id = TestInstanceId {
+            binary_id: &binary_id,
+            test_name: &test_name,
+        };
+
+        let mut state = ProgressBarState::new(
+            NextestRunMode::Test,
+            1,
+            "=> ",
+            MaxProgressRunning::default(),
+        );
+
+        state.update_progress_bar(&started_event(id), &styles);
+        state.update_progress_bar(&attempt_failed_will_retry_event(id), &styles);
+        let rows = state.running_tests.as_ref().unwrap();
+        assert!(
+            matches!(rows.as_slice(), [rt] if matches!(rt.status, RunningTestStatus::Delay(_))),
+            "a delay row is shown before cancellation: {rows:?}"
+        );
+
+        state.update_progress_bar(&run_begin_cancel_event(CancelReason::Signal), &styles);
+        assert!(
+            state.running_tests.as_ref().unwrap().is_empty(),
+            "the delay row is removed on cancellation"
+        );
+    }
+
+    /// An attempt that fails after the run was cancelled must not leave a
+    /// DELAY row behind either.
+    #[test]
+    fn retry_after_cancel_does_not_add_delay_row() {
+        let styles = Styles::default();
+        let binary_id = RustBinaryId::new("test-binary");
+        let test_name = TestCaseName::new("test_name");
+        let id = TestInstanceId {
+            binary_id: &binary_id,
+            test_name: &test_name,
+        };
+
+        let mut state = ProgressBarState::new(
+            NextestRunMode::Test,
+            1,
+            "=> ",
+            MaxProgressRunning::default(),
+        );
+
+        state.update_progress_bar(&started_event(id), &styles);
+        state.update_progress_bar(&run_begin_cancel_event(CancelReason::Signal), &styles);
+        state.update_progress_bar(&attempt_failed_will_retry_event(id), &styles);
+        assert!(
+            state.running_tests.as_ref().unwrap().is_empty(),
+            "no delay row is added once the run is cancelled"
+        );
     }
 
     // Helper to create minimal output for ExecuteStatus.
