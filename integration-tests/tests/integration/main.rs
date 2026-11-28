@@ -1460,8 +1460,9 @@ archive.include = [
     }
 }
 
-/// Symlinks found within included directories are dereferenced, except for
-/// symlinks to directories, which are skipped.
+/// Included paths that are symlinks are followed. Symlinks found within included
+/// directories are dereferenced, except for symlinks to directories, which are
+/// skipped.
 #[cfg(unix)]
 #[test]
 fn test_run_from_archive_with_symlink_includes() {
@@ -1471,15 +1472,19 @@ fn test_run_from_archive_with_symlink_includes() {
 [profile.default]
 archive.include = [
     { path = "symlink-parent", relative-to = "target" },
+    { path = "top-level-dir-link", relative-to = "target" },
+    { path = "dangling-link", relative-to = "target" },
 ]"#;
     let (_p1, archive_file) = create_archive(&env_info, config, false, "archive_symlink_includes")
         .expect("archive succeeded");
     let (_p2, extracted_target, _output) =
         nextest_from_archive(&env_info, &archive_file, "list", NextestExitCode::OK);
 
-    let contents = std::fs::read_to_string(extracted_target.join(NESTED_FILE_SYMLINK))
-        .expect("symlink to a file archived as a file");
-    assert_eq!(contents, "a test string");
+    for path in [NESTED_FILE_SYMLINK, "top-level-dir-link/other-file.txt"] {
+        let contents = std::fs::read_to_string(extracted_target.join(path))
+            .unwrap_or_else(|error| panic!("{path} must be included in the archive: {error}"));
+        assert_eq!(contents, "a test string", "contents of {path}");
+    }
 
     _ = extracted_target
         .join(NESTED_DIR_SYMLINK)
@@ -1690,12 +1695,16 @@ const NESTED_FILE_SYMLINK: &str = "symlink-parent/file-link";
 const NESTED_DIR_SYMLINK: &str = "symlink-parent/dir-link";
 
 /// Creates symlinks to `TOP_LEVEL_FILE` and `TOP_LEVEL_DIR` within
-/// `symlink-parent`.
+/// `symlink-parent`, a top-level symlink to `TOP_LEVEL_DIR`, and a dangling
+/// top-level symlink.
 ///
 /// Creating symlinks on Windows requires extra privileges, so this is Unix-only.
 #[cfg(unix)]
 fn create_include_symlinks(target_dir: &Utf8Path) {
     use std::os::unix::fs::symlink;
+
+    symlink(TOP_LEVEL_DIR, target_dir.join("top-level-dir-link")).unwrap();
+    symlink("does-not-exist", target_dir.join("dangling-link")).unwrap();
 
     std::fs::create_dir(target_dir.join("symlink-parent")).unwrap();
     symlink(
