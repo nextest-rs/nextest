@@ -1049,7 +1049,7 @@ where
                 }
                 _ = sleep => {
                     debug!(
-                        remaining = total.saturating_sub(index + 1),
+                        remaining = total.saturating_sub(index),
                         sender_strong_count = receiver.sender_strong_count(),
                         "timeout waiting for tests to stop, ignoring",
                     );
@@ -1058,7 +1058,7 @@ where
             };
         }
 
-        self.info_finished(total.saturating_sub(index + 1));
+        self.info_finished(total.saturating_sub(index));
     }
 
     fn info_started(&mut self, total: usize) {
@@ -1597,8 +1597,96 @@ impl SignalCount {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reporter::events::{RunFailureStep, RunStatsFailureKind};
+    use crate::{
+        reporter::events::{
+            RetryData, RunFailureStep, RunStatsFailureKind, TestInfoResponse, UnitState,
+        },
+        test_output::{ChildExecutionOutput, ChildOutput, ChildSplitOutput},
+    };
+    use nextest_metadata::{RustBinaryId, TestCaseName};
     use std::{num::NonZero, sync::Mutex};
+
+    fn info_test_response<'a>(
+        binary_id: &'a RustBinaryId,
+        test_name: &'a TestCaseName,
+    ) -> InfoResponse<'a> {
+        InfoResponse::Test(TestInfoResponse {
+            stress_index: None,
+            test_instance: TestInstanceId {
+                binary_id,
+                test_name,
+            },
+            retry_data: RetryData {
+                attempt: 1,
+                total_attempts: 1,
+            },
+            state: UnitState::Running {
+                pid: 1,
+                time_taken: Duration::ZERO,
+                slow_after: None,
+            },
+            output: ChildExecutionOutput::Output {
+                result: None,
+                output: ChildOutput::Split(ChildSplitOutput {
+                    stdout: None,
+                    stderr: None,
+                }),
+                errors: None,
+            }
+            .into(),
+        })
+    }
+
+    /// Returns the `missing` count of the `InfoFinished` event that follows
+    /// `responses` info responses out of `total` expected, along with the
+    /// number of `InfoResponse` events forwarded to the reporter.
+    ///
+    /// If `drop_sender` is false, the sender is kept alive, so the dispatcher
+    /// gives up on the missing responses via its timeout.
+    async fn info_finished_missing(
+        total: usize,
+        responses: usize,
+        drop_sender: bool,
+    ) -> (usize, usize) {
+        let binary_id = RustBinaryId::new("my-binary");
+        let test_name = TestCaseName::new("my_test");
+        let events = Mutex::new(Vec::new());
+        let mut cx = cancel_test_cx(&events);
+
+        let (sender, mut receiver) = unbounded_channel();
+        for _ in 0..responses {
+            sender
+                .send(info_test_response(&binary_id, &test_name))
+                .unwrap();
+        }
+        let _kept_alive = (!drop_sender).then_some(sender);
+
+        cx.collect_info_responses(&mut receiver, total).await;
+
+        let events = events.lock().unwrap();
+        let forwarded = events
+            .iter()
+            .filter(|e| matches!(e.kind, TestEventKind::InfoResponse { .. }))
+            .count();
+        let Some(TestEventKind::InfoFinished { missing }) = events.last().map(|e| &e.kind) else {
+            panic!("expected a trailing InfoFinished event, found {events:?}");
+        };
+        (*missing, forwarded)
+    }
+
+    #[tokio::test]
+    async fn info_finished_reports_exact_missing_count() {
+        // Regression test: `missing` used to be one too low whenever any
+        // response was missing.
+        assert_eq!(info_finished_missing(2, 2, true).await, (0, 2));
+        assert_eq!(info_finished_missing(2, 2, false).await, (0, 2));
+        // All senders dropped before every unit responded.
+        assert_eq!(info_finished_missing(3, 2, true).await, (1, 2));
+        assert_eq!(info_finished_missing(3, 0, true).await, (3, 0));
+        // A unit is too slow to respond and the dispatcher times out.
+        assert_eq!(info_finished_missing(3, 2, false).await, (1, 2));
+        assert_eq!(info_finished_missing(1, 0, false).await, (1, 0));
+    }
 
     #[test]
     fn stress_outcome() {
