@@ -38,7 +38,7 @@ pub(super) fn package_metadata() -> PackageMetadata<'static> {
 }
 
 /// Creates a test artifact with the given binary ID and sensible defaults.
-pub(super) fn make_test_artifact(binary_id: &str) -> RustTestArtifact<'static> {
+pub(crate) fn make_test_artifact(binary_id: &str) -> RustTestArtifact<'static> {
     let binary_name = binary_id.rsplit("::").next().unwrap_or(binary_id);
     RustTestArtifact {
         binary_path: format!("/fake/{binary_name}").into(),
@@ -53,7 +53,7 @@ pub(super) fn make_test_artifact(binary_id: &str) -> RustTestArtifact<'static> {
 }
 
 /// Creates a minimal build meta for tests that don't need cross-compilation.
-pub(super) fn simple_build_meta() -> RustBuildMeta<TestListState> {
+pub(crate) fn simple_build_meta() -> RustBuildMeta<TestListState> {
     let build_platforms = BuildPlatforms {
         host: HostPlatform {
             platform: TargetTriple::x86_64_unknown_linux_gnu().platform,
@@ -65,7 +65,7 @@ pub(super) fn simple_build_meta() -> RustBuildMeta<TestListState> {
 }
 
 /// Creates a default eval context using `CompiledExpr::ALL`.
-pub(super) fn simple_ecx() -> EvalContext<'static> {
+pub(crate) fn simple_ecx() -> EvalContext<'static> {
     EvalContext {
         default_filter: &CompiledExpr::ALL,
     }

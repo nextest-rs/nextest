@@ -16,7 +16,7 @@ mod partition_tests;
 mod progress;
 mod rust_build_meta;
 #[cfg(test)]
-mod test_helpers;
+pub(crate) mod test_helpers;
 mod test_list;
 
 pub use binary_list::*;
