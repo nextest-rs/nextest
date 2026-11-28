@@ -724,7 +724,9 @@ where
             }) => {
                 if self.run_stats.cancel_reason.is_some() {
                     // The run has been cancelled: don't send a message over the tx and don't start
-                    // any new units.
+                    // any new units. The unit exits without sending a Finished
+                    // event, so stop tracking it here.
+                    self.running_tests.remove(test_instance.id());
                     return HandleEventResponse::None;
                 }
 
@@ -1598,11 +1600,20 @@ impl SignalCount {
 mod tests {
     use super::*;
     use crate::{
-        reporter::events::{
-            RetryData, RunFailureStep, RunStatsFailureKind, TestInfoResponse, UnitState,
+        cargo_config::EnvironmentMap,
+        list::{
+            TestList,
+            test_helpers::{make_test_artifact, simple_build_meta, simple_ecx},
         },
+        reporter::{
+            events::{RetryData, RunFailureStep, RunStatsFailureKind, TestInfoResponse, UnitState},
+            test_helpers::global_slot_assignment,
+        },
+        run_mode::NextestRunMode,
+        test_filter::{FilterBound, RunIgnored, TestFilter, TestFilterPatterns},
         test_output::{ChildExecutionOutput, ChildOutput, ChildSplitOutput},
     };
+    use camino::Utf8PathBuf;
     use nextest_metadata::{RustBinaryId, TestCaseName};
     use std::{num::NonZero, sync::Mutex};
 
@@ -1686,6 +1697,70 @@ mod tests {
         // A unit is too slow to respond and the dispatcher times out.
         assert_eq!(info_finished_missing(3, 2, false).await, (1, 2));
         assert_eq!(info_finished_missing(1, 0, false).await, (1, 0));
+    }
+
+    fn retry_started_event<'a>(
+        test_instance: TestInstance<'a>,
+        tx: oneshot::Sender<()>,
+    ) -> InternalEvent<'a> {
+        InternalEvent::Executor(ExecutorEvent::RetryStarted {
+            stress_index: None,
+            test_instance,
+            slot_assignment: global_slot_assignment(0),
+            retry_data: RetryData {
+                attempt: 2,
+                total_attempts: 2,
+            },
+            command_line: vec![],
+            tx,
+        })
+    }
+
+    #[test]
+    fn retry_started_after_cancel_stops_tracking_test() {
+        let artifact = make_test_artifact("pkg::binary");
+        let filter = TestFilter::new(
+            NextestRunMode::Test,
+            RunIgnored::Default,
+            TestFilterPatterns::default(),
+            Vec::new(),
+        )
+        .unwrap();
+        let ecx = simple_ecx();
+        let test_list = TestList::new_with_outputs(
+            [(artifact, "my_test: test\n", "")],
+            Utf8PathBuf::from("/fake/path"),
+            simple_build_meta(),
+            &filter,
+            None,
+            EnvironmentMap::empty(),
+            &ecx,
+            FilterBound::All,
+        )
+        .expect("valid output");
+        let instance = test_list.iter_tests().next().expect("one test is listed");
+
+        let events = Mutex::new(Vec::new());
+        let mut cx = cancel_test_cx(&events);
+        let (req_tx, _req_rx) = unbounded_channel();
+        cx.new_test(instance, req_tx, FlakyResult::default());
+        assert_eq!(cx.running(), 1);
+
+        // Before cancellation, a retry is accepted and the test stays tracked.
+        let (tx, rx) = oneshot::channel();
+        let response = cx.handle_event(retry_started_event(instance, tx));
+        assert_eq!(response, HandleEventResponse::None);
+        assert!(rx.blocking_recv().is_ok(), "the retry is allowed to start");
+        assert_eq!(cx.running(), 1);
+
+        // After cancellation, the unit exits without a Finished event, so it
+        // must no longer count as running.
+        cx.run_stats.cancel_reason = Some(CancelReason::Signal);
+        let (tx, rx) = oneshot::channel();
+        let response = cx.handle_event(retry_started_event(instance, tx));
+        assert_eq!(response, HandleEventResponse::None);
+        assert!(rx.blocking_recv().is_err(), "the retry is refused");
+        assert_eq!(cx.running(), 0, "the refused unit is no longer running");
     }
 
     #[test]
