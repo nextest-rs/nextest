@@ -1196,9 +1196,10 @@ impl<'a> DisplayReporterImpl<'a> {
                     // some of the unit futures are slow to respond.
                     writeln!(
                         writer,
-                        "{}: missing {} responses",
+                        "{}: missing {} {}",
                         "info".style(self.styles.skip),
-                        missing.style(self.styles.count)
+                        missing.style(self.styles.count),
+                        plural::responses_str(*missing),
                     )?;
                 }
 
@@ -4211,6 +4212,34 @@ mod tests {
         );
 
         insta::assert_snapshot!("info_response_output", out,);
+    }
+
+    #[test]
+    fn info_finished_pluralizes_missing_responses() {
+        for (missing, expected) in [
+            (0, None),
+            (1, Some("info: missing 1 response\n")),
+            (2, Some("info: missing 2 responses\n")),
+        ] {
+            let mut out = String::new();
+            with_reporter(
+                |mut reporter| {
+                    reporter
+                        .write_event(&TestEvent {
+                            timestamp: Local::now().into(),
+                            elapsed: Duration::ZERO,
+                            kind: TestEventKind::InfoFinished { missing },
+                        })
+                        .unwrap();
+                },
+                &mut out,
+            );
+
+            match expected {
+                Some(line) => assert!(out.contains(line), "missing = {missing}: {out:?}"),
+                None => assert!(!out.contains("missing"), "missing = {missing}: {out:?}"),
+            }
+        }
     }
 
     #[test]
