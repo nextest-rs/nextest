@@ -271,49 +271,9 @@ where
                     let total = self
                         .broadcast_request(RunUnitRequest::Query(RunUnitQuery::GetInfo(sender)));
 
-                    let mut index = 0;
-
                     self.info_started(total);
                     debug!(expected = total, "waiting for info responses");
-
-                    loop {
-                        // Don't wait too long for tasks to respond, to avoid a
-                        // hung unit task.
-                        let sleep = tokio::time::sleep(Duration::from_millis(100));
-                        tokio::select! {
-                            res = receiver.recv() => {
-                                if let Some(info) = res {
-                                    debug!(
-                                        index,
-                                        expected = total,
-                                        remaining = total.saturating_sub(index + 1),
-                                        sender_strong_count = receiver.sender_strong_count(),
-                                        "received info response",
-                                    );
-
-                                    self.info_response(
-                                        index,
-                                        total,
-                                        info,
-                                    );
-                                    index += 1;
-                                } else {
-                                    // All senders have been dropped.
-                                    break;
-                                }
-                            }
-                            _ = sleep => {
-                                debug!(
-                                    remaining = total.saturating_sub(index + 1),
-                                    sender_strong_count = receiver.sender_strong_count(),
-                                    "timeout waiting for tests to stop, ignoring",
-                                );
-                                break;
-                            }
-                        };
-                    }
-
-                    self.info_finished(total.saturating_sub(index + 1));
+                    self.collect_info_responses(&mut receiver, total).await;
                 }
                 HandleEventResponse::Cancel(cancel) => {
                     // A cancellation notice was received.
@@ -1049,6 +1009,56 @@ where
             }
             SignalEvent::Info(event) => HandleEventResponse::Info(InfoEvent::Signal(event)),
         }
+    }
+
+    /// Forwards info responses to the reporter until all `total` expected
+    /// responses have arrived, all senders are dropped, or a unit is too slow to
+    /// respond, then reports how many responses are missing.
+    async fn collect_info_responses(
+        &mut self,
+        receiver: &mut UnboundedReceiver<InfoResponse<'a>>,
+        total: usize,
+    ) {
+        let mut index = 0;
+
+        loop {
+            // Don't wait too long for tasks to respond, to avoid a
+            // hung unit task.
+            let sleep = tokio::time::sleep(Duration::from_millis(100));
+            tokio::select! {
+                res = receiver.recv() => {
+                    if let Some(info) = res {
+                        debug!(
+                            index,
+                            expected = total,
+                            remaining = total.saturating_sub(index + 1),
+                            sender_strong_count = receiver.sender_strong_count(),
+                            "received info response",
+                        );
+
+                        self.info_response(
+                            index,
+                            total,
+                            info,
+                        );
+                        index += 1;
+                    } else {
+                        // All senders have been dropped.
+                        break;
+                    }
+                }
+                _ = sleep => {
+                    debug!(
+                        remaining = total.saturating_sub(index + 1),
+                        sender_strong_count = receiver.sender_strong_count(),
+                        "timeout waiting for tests to stop, ignoring",
+                    );
+                    break;
+                }
+            };
+        }
+
+        self.info_finished(total.saturating_sub(index + 1));
     }
 
     fn info_started(&mut self, total: usize) {
