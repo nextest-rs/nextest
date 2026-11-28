@@ -1460,7 +1460,8 @@ archive.include = [
     }
 }
 
-/// Symlinks to files found within included directories are archived as files.
+/// Symlinks found within included directories are dereferenced, except for
+/// symlinks to directories, which are skipped.
 #[cfg(unix)]
 #[test]
 fn test_run_from_archive_with_symlink_includes() {
@@ -1479,6 +1480,11 @@ archive.include = [
     let contents = std::fs::read_to_string(extracted_target.join(NESTED_FILE_SYMLINK))
         .expect("symlink to a file archived as a file");
     assert_eq!(contents, "a test string");
+
+    _ = extracted_target
+        .join(NESTED_DIR_SYMLINK)
+        .symlink_metadata()
+        .map(|_| panic!("symlink to a directory {NESTED_DIR_SYMLINK} must not be archived"));
 }
 
 #[test]
@@ -1680,8 +1686,11 @@ const TOP_LEVEL_DIR_OTHER_FILE: &str = "top-level-dir/other-file.txt";
 
 #[cfg(unix)]
 const NESTED_FILE_SYMLINK: &str = "symlink-parent/file-link";
+#[cfg(unix)]
+const NESTED_DIR_SYMLINK: &str = "symlink-parent/dir-link";
 
-/// Creates a symlink to `TOP_LEVEL_FILE` within `symlink-parent`.
+/// Creates symlinks to `TOP_LEVEL_FILE` and `TOP_LEVEL_DIR` within
+/// `symlink-parent`.
 ///
 /// Creating symlinks on Windows requires extra privileges, so this is Unix-only.
 #[cfg(unix)]
@@ -1692,6 +1701,11 @@ fn create_include_symlinks(target_dir: &Utf8Path) {
     symlink(
         Utf8Path::new("..").join(TOP_LEVEL_FILE),
         target_dir.join(NESTED_FILE_SYMLINK),
+    )
+    .unwrap();
+    symlink(
+        Utf8Path::new("..").join(TOP_LEVEL_DIR),
+        target_dir.join(NESTED_DIR_SYMLINK),
     )
     .unwrap();
 }
