@@ -77,6 +77,7 @@ Experimental features are configured under [36m[experimental][0m.
 - [1mType[0m: Boolean
 - [1mDescription[0m: Enables load-aware scheduling: shares test concurrency with the
   other nextest runs on the machine, following CPU and memory load.
+- [1mDocumentation[0m: [34;4m[3m]8;;https://nexte.st/docs/features/load-aware-scheduling/\Load-aware scheduling]8;;\[0m
 - [1mDefault[0m: [36mfalse[0m
 - [1mEnvironment variable[0m: [36mNEXTEST_EXPERIMENTAL_LOAD_AWARE_SCHEDULING=1[0m
 - [1mExample[0m:
