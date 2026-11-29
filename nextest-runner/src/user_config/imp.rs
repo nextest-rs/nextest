@@ -744,33 +744,36 @@ mod tests {
 
     #[test]
     fn experimental_features_parsing() {
-        let config_contents = r#"
-        [experimental]
-        record = true
+        for &feature in UserConfigExperimental::all() {
+            let config_contents = format!(
+                r#"
+                [experimental]
+                {feature} = true
 
-        [ui]
-        show-progress = "bar"
-        "#;
+                [ui]
+                show-progress = "bar"
+                "#
+            );
 
-        let temp_dir = tempdir().unwrap();
-        let config_path = temp_dir.path().join("config.toml");
-        std::fs::write(&config_path, config_contents).unwrap();
+            let temp_dir = tempdir().unwrap();
+            let config_path = temp_dir.path().join("config.toml");
+            std::fs::write(&config_path, config_contents).unwrap();
 
-        let mut warnings = TestUserConfigWarnings::default();
-        let config = CompiledUserConfig::from_path_with_warnings(&config_path, &mut warnings)
-            .expect("config valid")
-            .expect("config should exist");
+            let mut warnings = TestUserConfigWarnings::default();
+            let config = CompiledUserConfig::from_path_with_warnings(&config_path, &mut warnings)
+                .expect("config valid")
+                .expect("config should exist");
 
-        assert!(
-            warnings.unknown_keys.is_none(),
-            "no unknown keys should be detected"
-        );
-        assert!(
-            config
-                .experimental
-                .contains(&UserConfigExperimental::Record),
-            "record feature should be enabled"
-        );
+            assert!(
+                warnings.unknown_keys.is_none(),
+                "{feature}: no unknown keys should be detected"
+            );
+            assert_eq!(
+                config.experimental,
+                BTreeSet::from([feature]),
+                "{feature}: only this feature should be enabled"
+            );
+        }
     }
 
     #[test]

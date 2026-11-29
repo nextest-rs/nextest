@@ -72,6 +72,17 @@ Experimental features are configured under [36m[experimental][0m.
       [35;1m[experimental][0m
       record = [33mtrue[0m
 
+[1;4m[36mexperimental.load-aware-scheduling[0m
+
+- [1mType[0m: Boolean
+- [1mDescription[0m: Enables load-aware scheduling: shares test concurrency with the
+  other nextest runs on the machine, following CPU and memory load.
+- [1mDefault[0m: [36mfalse[0m
+- [1mEnvironment variable[0m: [36mNEXTEST_EXPERIMENTAL_LOAD_AWARE_SCHEDULING=1[0m
+- [1mExample[0m:
+      [35;1m[experimental][0m
+      load-aware-scheduling = [33mtrue[0m
+
 [1;4mRecord configuration[0m
 
 [3m(since 0.9.123)[0m
