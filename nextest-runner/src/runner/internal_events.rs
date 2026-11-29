@@ -115,6 +115,14 @@ pub(super) enum ExecutorEvent<'a> {
         run_status: ExecuteStatus<LiveSpec>,
         delay_before_next_attempt: Duration,
     },
+    // A test whose threads were released for the delay before a retry is
+    // waiting for load-aware scheduling to admit it again. This is followed
+    // by RetryStarted, unless the run is cancelled first. The test serves its
+    // existing request channel while it waits.
+    WaitingForReadmission {
+        stress_index: Option<StressIndex>,
+        test_instance: TestInstance<'a>,
+    },
     RetryStarted {
         stress_index: Option<StressIndex>,
         test_instance: TestInstance<'a>,
