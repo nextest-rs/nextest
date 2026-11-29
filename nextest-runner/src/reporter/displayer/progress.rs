@@ -148,6 +148,10 @@ pub(super) struct RunningTest {
 }
 
 impl RunningTest {
+    fn is(&self, test_instance: &TestInstanceId<'_>) -> bool {
+        &self.binary_id == test_instance.binary_id && &self.test_name == test_instance.test_name
+    }
+
     fn message(&self, now: Instant, width: usize, styles: &Styles) -> String {
         let mut elapsed = (now - self.start_time).saturating_sub(self.paused_for);
         let status = match self.status {
@@ -423,10 +427,7 @@ impl ProgressBarState {
                 if let Some(running_tests) = &mut self.running_tests {
                     running_tests
                         .iter_mut()
-                        .find(|rt| {
-                            &rt.binary_id == test_instance.binary_id
-                                && &rt.test_name == test_instance.test_name
-                        })
+                        .find(|rt| rt.is(test_instance))
                         .expect("a slow test to be already running")
                         .status = RunningTestStatus::Slow;
                 }
@@ -493,10 +494,7 @@ impl ProgressBarState {
             running_tests.remove(
                 running_tests
                     .iter()
-                    .position(|e| {
-                        &e.binary_id == test_instance.binary_id
-                            && &e.test_name == test_instance.test_name
-                    })
+                    .position(|rt| rt.is(test_instance))
                     .expect("finished test to have started"),
             );
         }
