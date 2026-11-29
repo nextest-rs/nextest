@@ -192,16 +192,22 @@ pub enum TestEventKind<'a> {
         run_status: SetupScriptExecuteStatus<LiveSpec>,
     },
 
-    /// A test is waiting for load-aware scheduling to let it start.
+    /// A test is waiting for load-aware scheduling to let it start, or, after
+    /// the delay before a retry, to let the retry start.
     ///
-    /// This is followed by [`Self::TestStarted`] for the same test, unless
-    /// the run is cancelled first: a cancelled run starts no waiting test.
+    /// This is followed by [`Self::TestStarted`] or [`Self::TestRetryStarted`]
+    /// for the same test, unless the run is cancelled first: a cancelled run
+    /// starts no waiting test.
     TestWaiting {
         /// If a stress test is being run, the stress index, starting from 0.
         stress_index: Option<StressIndex>,
 
         /// The test instance that is waiting.
         test_instance: TestInstanceId<'a>,
+
+        /// The number of tests currently running, not counting the tests that
+        /// wait.
+        running: usize,
     },
 
     // TODO: add events for BinaryStarted and BinaryFinished? May want a slightly different way to
@@ -342,8 +348,8 @@ pub enum TestEventKind<'a> {
 
     /// An information request was received.
     InfoStarted {
-        /// The number of tasks currently running or waiting to start. This is
-        /// the same as the number of expected responses.
+        /// The number of tasks currently running or waiting. This is the same
+        /// as the number of expected responses.
         total: usize,
 
         /// Statistics for the run.
@@ -425,9 +431,9 @@ pub enum TestEventKind<'a> {
         running: usize,
     },
 
-    /// The state of load-aware scheduling changed: the number of tests
-    /// waiting to start, or the run's scheduling state as of its last sync
-    /// with the other runs.
+    /// The state of load-aware scheduling changed: the number of waiting
+    /// tests, or the run's scheduling state as of its last sync with the other
+    /// runs.
     ///
     /// This is only sent if load-aware scheduling is enabled.
     SchedulingUpdated {
@@ -481,7 +487,8 @@ pub enum TestEventKind<'a> {
 /// The state of load-aware scheduling during a run.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SchedulingProgress {
-    /// The number of tests waiting to start.
+    /// The number of tests waiting to start, or to be admitted again before a
+    /// retry.
     pub waiting: usize,
 
     /// The run's scheduling state as of its last sync with the other runs.
@@ -495,13 +502,13 @@ pub struct SchedulingProgress {
 /// room, does not.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SchedulingSummary {
-    /// The number of tests that waited to start.
+    /// The number of tests that waited, counting each test once.
     pub waited: usize,
 
-    /// The time that tests waited to start, added up.
+    /// The time that tests waited, added up.
     pub total_wait: Duration,
 
-    /// The longest time that a test waited to start.
+    /// The longest time that a test waited at once.
     pub longest_wait: Duration,
 
     /// The range of capacities seen, in test threads, if the run synced.
@@ -515,9 +522,11 @@ pub struct SchedulingSummary {
 }
 
 impl SchedulingSummary {
-    /// Records that a test waited `wait` to start.
-    pub(crate) fn on_wait(&mut self, wait: Duration) {
-        self.waited += 1;
+    /// Records that a test waited `wait`, to start or to be admitted again
+    /// before a retry. `first_wait` is whether the test had not waited
+    /// before, so that each test is counted once.
+    pub(crate) fn on_wait(&mut self, wait: Duration, first_wait: bool) {
+        self.waited += usize::from(first_wait);
         self.total_wait += wait;
         self.longest_wait = self.longest_wait.max(wait);
     }
@@ -2672,8 +2681,9 @@ pub enum UnitState {
         slow_after: Option<Duration>,
     },
 
-    /// The test is waiting for load-aware scheduling to let it start. (Only
-    /// relevant for tests.)
+    /// The test is waiting for load-aware scheduling to let it start, or, after
+    /// the delay before a retry, to let the retry start. (Only relevant for
+    /// tests.)
     Waiting {
         /// How long has been spent waiting so far.
         waiting_duration: Duration,

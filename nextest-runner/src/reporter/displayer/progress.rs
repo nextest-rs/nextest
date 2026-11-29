@@ -374,8 +374,16 @@ impl ProgressBarState {
             TestEventKind::SetupScriptFinished { no_capture, .. } if *no_capture => {
                 self.hidden_no_capture = false;
             }
-            TestEventKind::TestWaiting { test_instance, .. } => {
+            TestEventKind::TestWaiting {
+                test_instance,
+                running,
+                ..
+            } => {
+                self.running = *running;
                 if let Some(running_tests) = &mut self.running_tests {
+                    // A retry that waits to be admitted again has a row
+                    // already.
+                    running_tests.retain(|rt| !rt.is(test_instance));
                     add_row(
                         running_tests,
                         RunningTest {
@@ -466,7 +474,12 @@ impl ProgressBarState {
                     );
                 }
             }
-            TestEventKind::TestRetryStarted { test_instance, .. } => {
+            TestEventKind::TestRetryStarted {
+                test_instance,
+                running,
+                ..
+            } => {
+                self.running = *running;
                 self.remove_test(test_instance);
                 if let Some(running_tests) = &mut self.running_tests {
                     add_row(
@@ -1229,6 +1242,7 @@ mod tests {
                 &event(TestEventKind::TestWaiting {
                     stress_index: None,
                     test_instance,
+                    running: 0,
                 }),
                 &styles,
             );
@@ -1286,6 +1300,117 @@ mod tests {
             rows(&state),
             ["first Running"],
             "a cancelled run starts no waiting test"
+        );
+    }
+
+    #[test]
+    fn update_progress_bar_shows_retries_that_wait() {
+        let styles = Styles::default();
+        let binary_id = RustBinaryId::new("test-binary");
+        let test_name = TestCaseName::new("flaky");
+        let test_instance = TestInstanceId {
+            binary_id: &binary_id,
+            test_name: &test_name,
+        };
+        let mut state = ProgressBarState::new(
+            NextestRunMode::Test,
+            10,
+            "=> ",
+            MaxProgressRunning::Infinite,
+        );
+        let mut update = |kind| {
+            state.update_progress_bar(
+                &TestEvent {
+                    timestamp: Local::now().fixed_offset(),
+                    elapsed: Duration::ZERO,
+                    kind,
+                },
+                &styles,
+            );
+            let rows: Vec<String> = state
+                .running_tests
+                .as_ref()
+                .expect("running tests are displayed")
+                .iter()
+                .map(|rt| format!("{} {:?}", rt.test_name, rt.status))
+                .collect();
+            (rows, state.progress_bar_msg(&styles))
+        };
+        let scheduling_updated = |waiting| TestEventKind::SchedulingUpdated {
+            progress: SchedulingProgress {
+                waiting,
+                snapshot: SchedulingSnapshot::default(),
+            },
+        };
+
+        update(scheduling_updated(0));
+        update(TestEventKind::TestStarted {
+            stress_index: None,
+            test_instance,
+            slot_assignment: global_slot_assignment(0),
+            current_stats: RunStats::default(),
+            running: 1,
+            command_line: vec![],
+        });
+        let (rows, _) = update(TestEventKind::TestAttemptFailedWillRetry {
+            stress_index: None,
+            test_instance,
+            failure_output: TestOutputDisplay::Never,
+            run_status: ExecuteStatus {
+                retry_data: RetryData {
+                    attempt: 1,
+                    total_attempts: 2,
+                },
+                output: make_test_output(),
+                result: ExecutionResultDescription::Fail {
+                    failure: FailureDescription::ExitCode { code: 1 },
+                    leaked: false,
+                },
+                start_time: Local::now().fixed_offset(),
+                time_taken: Duration::from_secs(1),
+                is_slow: false,
+                delay_before_start: Duration::ZERO,
+                error_summary: None,
+                output_error_slice: None,
+            },
+            delay_before_next_attempt: Duration::from_secs(1),
+            running: 1,
+        });
+        assert_eq!(rows, ["flaky Delay(1s)"]);
+
+        update(TestEventKind::TestWaiting {
+            stress_index: None,
+            test_instance,
+            running: 0,
+        });
+        assert_eq!(
+            update(scheduling_updated(1)),
+            (
+                vec!["flaky Waiting".to_owned()],
+                "0 running, 1 waiting, 0 passed, 0 skipped".to_owned()
+            ),
+            "a retry that waits to be admitted again replaces its delay row, \
+             and counts as waiting",
+        );
+
+        update(TestEventKind::TestRetryStarted {
+            stress_index: None,
+            test_instance,
+            slot_assignment: global_slot_assignment(0),
+            retry_data: RetryData {
+                attempt: 2,
+                total_attempts: 2,
+            },
+            running: 1,
+            command_line: vec![],
+        });
+        assert_eq!(
+            update(scheduling_updated(0)),
+            (
+                vec!["flaky Retry".to_owned()],
+                "1 running, 0 waiting, 0 passed, 0 skipped".to_owned()
+            ),
+            "the retry runs once it is admitted",
         );
     }
 
