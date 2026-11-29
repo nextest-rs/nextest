@@ -85,6 +85,7 @@ fn test_validate_default_user_config() -> eyre::Result<()> {
 const EXHAUSTIVE_USER_CONFIG: &str = r#"
 [experimental]
 record = true
+load-aware-scheduling = true
 
 [ui]
 show-progress = "only"
