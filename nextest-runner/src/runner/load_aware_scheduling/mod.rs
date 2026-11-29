@@ -11,13 +11,15 @@
 //!
 //! * [`imp`] has [`LoadAwareScheduling`] and the run's actor, which owns the
 //!   run's scheduling state on a thread of its own, since ledger access is
-//!   blocking file I/O. Tests ask the actor for admission over a channel.
+//!   blocking file I/O. Tests ask the actor for admission, and register their
+//!   processes with it, over a channel.
 //! * [`admission`] has the gate that a run's tests wait at.
 //! * [`ledger`] is the file through which the runs share one machine-wide
 //!   capacity.
 //! * [`policy`] has the decisions, as pure functions: the next capacity, and
 //!   each run's share of it.
-//! * [`signals`] reads the machine's CPU and memory load.
+//! * [`signals`] reads the machine's CPU and memory load, and how long a run's
+//!   tests wait for a CPU.
 
 mod admission;
 mod imp;

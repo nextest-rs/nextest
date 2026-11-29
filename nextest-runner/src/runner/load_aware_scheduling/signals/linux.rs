@@ -1,10 +1,11 @@
 // Copyright (c) The nextest Contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Linux signals: `/proc/stat` for CPU time, and pressure stall information
-//! (PSI, Linux 4.20 and later) for memory pressure. Without PSI (disabled in
-//! the kernel, or not mounted), swap-ins from `/proc/vmstat` stand in for
-//! memory pressure.
+//! Linux signals: `/proc/stat` for CPU time, pressure stall information (PSI,
+//! Linux 4.20 and later) for memory pressure, and the scheduler statistics of
+//! the threads of test processes (`/proc/<pid>/task/<tid>/schedstat`). Without
+//! PSI (disabled in the kernel, or not mounted), swap-ins from `/proc/vmstat`
+//! stand in for memory pressure.
 //!
 //! These files describe the whole host, not the cgroup or CPU set nextest runs
 //! in. When nextest may use fewer CPUs than the host has, no counters are
@@ -13,9 +14,15 @@
 
 use super::{
     Counters,
-    linux_text::{count_cpus, parse_proc_stat, parse_psi, parse_vmstat},
+    linux_text::{count_cpus, parse_proc_stat, parse_psi, parse_schedstat, parse_vmstat},
+    wait::{Observation, ThreadTimes},
 };
-use std::{fs, sync::OnceLock, thread};
+use std::{
+    fs::{self, File},
+    os::fd::AsRawFd,
+    sync::OnceLock,
+    thread,
+};
 use tracing::debug;
 
 /// The host's signals are usable if `/proc/stat` can be read, and nextest may
@@ -66,4 +73,57 @@ pub(super) fn read(at_ms: u64) -> Option<Counters> {
         swapins,
         ..Counters::default()
     })
+}
+
+/// A test process: its `/proc/<pid>` directory, opened before the process was
+/// reaped. Once the process is gone, nothing can be read through it, even if
+/// another process reuses the process ID.
+#[derive(Debug)]
+pub(super) struct Process {
+    dir: File,
+}
+
+impl Process {
+    pub(super) fn open(pid: u32) -> Option<Self> {
+        File::open(format!("/proc/{pid}"))
+            .ok()
+            .map(|dir| Self { dir })
+    }
+}
+
+/// Observes test processes, by reading a file per thread. The files are
+/// readable by the same user.
+#[derive(Debug, Default)]
+pub(super) struct Observer;
+
+impl Observer {
+    pub(super) fn refresh(&mut self) {}
+
+    /// The time on a CPU and waiting on a run queue of each thread of the
+    /// process. These are counted per thread only: the times of threads that
+    /// exited are lost, so they are compared thread by thread. A kernel without
+    /// `CONFIG_SCHED_INFO` has no such files, or reports zeros: either way,
+    /// nothing counts as runnable, and the run reports no wait.
+    pub(super) fn observe(&self, process: &Process) -> Option<Observation> {
+        // The directory is reached through the open descriptor, so that it is
+        // this process's.
+        let task = format!("/proc/self/fd/{}/task", process.dir.as_raw_fd());
+        let mut threads: Vec<_> = fs::read_dir(&task)
+            .ok()?
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                let id = entry.file_name().to_str()?.parse().ok()?;
+                // A thread that exited meanwhile is skipped.
+                let text = fs::read_to_string(entry.path().join("schedstat")).ok()?;
+                let (running_ns, waiting_ns) = parse_schedstat(&text)?;
+                Some(ThreadTimes {
+                    id,
+                    runnable_ns: running_ns.saturating_add(waiting_ns),
+                    running_ns,
+                })
+            })
+            .collect();
+        threads.sort_unstable_by_key(|thread| thread.id);
+        Some(Observation::Times(threads))
+    }
 }

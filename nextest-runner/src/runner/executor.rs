@@ -1036,6 +1036,13 @@ impl<'a> ExecutorContext<'a> {
         // exited.
         let _ = super::os::assign_process_to_job(&child, job.as_ref());
 
+        // Let load-aware scheduling sample how long the test waits for a CPU,
+        // until the test is reaped.
+        let tracked = self
+            .load_aware_scheduling
+            .as_ref()
+            .and_then(|scheduling| scheduling.track(child_pid));
+
         let mut child_acc = ChildAccumulator::new(child_fds);
 
         let mut status: Option<ExecutionResult> = None;
@@ -1181,6 +1188,7 @@ impl<'a> ExecutorContext<'a> {
                     }
                 };
             };
+            drop(tracked);
 
             // Build a tentative status using status and the exit status,
             // then convert to a platform-independent description for info

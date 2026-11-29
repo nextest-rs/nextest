@@ -8,7 +8,7 @@ use super::{
         SyncInput, SyncOutput, unix_ms,
     },
     policy::HoldBack,
-    signals,
+    signals::{self, TestProcess, TestProcesses},
 };
 use crate::errors::{DisplayErrorChain, LoadAwareSchedulingDirError};
 use camino::Utf8PathBuf;
@@ -19,7 +19,10 @@ use std::{
     mem,
     ops::ControlFlow,
     path::PathBuf,
-    sync::mpsc::{self, RecvTimeoutError},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, RecvTimeoutError},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime},
 };
@@ -114,6 +117,8 @@ pub(crate) struct LoadAwareScheduling {
     requests: mpsc::Sender<Request>,
     snapshot: watch::Receiver<SchedulingSnapshot>,
     actor: Option<JoinHandle<()>>,
+    /// The ID of the next test process to track.
+    next_process: AtomicU64,
 }
 
 /// The state of load-aware scheduling for a run, as of its last sync with
@@ -185,6 +190,7 @@ impl LoadAwareScheduling {
                 requests,
                 snapshot,
                 actor: Some(handle),
+                next_process: AtomicU64::new(0),
             }),
             Err(error) => {
                 warn_disabled(&error);
@@ -208,6 +214,36 @@ impl LoadAwareScheduling {
     /// threads.
     pub(crate) async fn admit(&self, weight: usize, front: bool) -> AdmissionGuard {
         request_admission(&self.requests, weight, front).await
+    }
+
+    /// Samples how long the test process `pid` waits for a CPU, until the
+    /// returned guard is dropped.
+    ///
+    /// The process must not have been reaped yet, and the guard should be
+    /// dropped once it is. Returns `None` if the process cannot be observed
+    /// on this platform.
+    pub(crate) fn track(&self, pid: u32) -> Option<TrackedProcess> {
+        let process = TestProcess::open(pid)?;
+        let id = self.next_process.fetch_add(1, Ordering::Relaxed);
+        self.requests.send(Request::Track { id, process }).ok()?;
+        Some(TrackedProcess {
+            requests: self.requests.clone(),
+            id,
+        })
+    }
+}
+
+/// Held while a test process is sampled. Dropping it stops the sampling.
+#[derive(Debug)]
+pub(crate) struct TrackedProcess {
+    requests: mpsc::Sender<Request>,
+    id: u64,
+}
+
+impl Drop for TrackedProcess {
+    fn drop(&mut self) {
+        // This fails only if the actor is gone, and then nothing is sampled.
+        _ = self.requests.send(Request::Untrack { id: self.id });
     }
 }
 
@@ -243,6 +279,8 @@ struct Actor {
     publisher: watch::Sender<SchedulingSnapshot>,
     /// The gate that the run's tests wait at.
     gate: Gate,
+    /// The processes of the run's running tests.
+    processes: TestProcesses,
     /// If true, the ledger is not synced with again, and the gate stays open.
     disabled: bool,
     /// What the last successful sync reported, and when.
@@ -277,6 +315,7 @@ impl Actor {
             test_threads,
             publisher,
             gate: Gate::new(requests),
+            processes: TestProcesses::default(),
             disabled: false,
             last_reported: None,
             changed_at: None,
@@ -340,6 +379,8 @@ impl Actor {
                 reply,
             } => self.gate.enqueue(weight, front, reply),
             Request::Release { weight } => self.gate.release(weight),
+            Request::Track { id, process } => self.processes.insert(id, process),
+            Request::Untrack { id } => self.processes.remove(id),
             Request::Stop => return ControlFlow::Break(()),
         }
         ControlFlow::Continue(())
@@ -398,10 +439,12 @@ impl Actor {
             wanted: report.wanted,
             next_weight: report.next_weight,
             running: report.running,
+            cpu_wait: self.processes.sample(now),
             cores: self.cores,
         };
         match self.ledger.sync(input, now_ms, || signals::read(now_ms())) {
             Ok(out) => {
+                self.processes.keep();
                 self.gate.set_share(out.share);
                 self.gate.set_open(false);
                 self.last_reported = Some((report, now));
@@ -508,6 +551,7 @@ fn log_synced(snapshot: &SchedulingSnapshot, report: Report, waiting: usize, out
         total_held = out.demand.held,
         total_wanted = out.demand.wanted,
         idle_cores = out.reading.map(|reading| reading.idle_cores),
+        cpu_wait = out.cpu_wait,
         memory = ?out.reading.map(|reading| reading.memory),
         "synced with the load-aware scheduling ledger",
     );
@@ -700,6 +744,7 @@ mod tests {
             runs: 1,
             demand: TotalDemand::default(),
             reading: None,
+            cpu_wait: None,
         };
         let first = harness.admit(1, false).try_recv().expect("fits");
         let before = harness.actor.report();
@@ -816,6 +861,7 @@ mod tests {
                 wanted: 0,
                 next_weight: 0,
                 running: 0,
+                cpu_wait: None,
                 cores: 8,
             };
             // The actors sync in the background, so the lock may be busy.
