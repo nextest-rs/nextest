@@ -60,7 +60,7 @@ ui.max-progress-running = 4
 
 !!! note "User config versus repository config"
 
-    User config primarily affects UI, display settings, and optional features like recording—it does not change test execution behavior. The one exception is the experimental [load-aware scheduling](reference.md#experimentalload-aware-scheduling) feature, which shares test concurrency with the other nextest runs on the machine. For test execution settings like retries, timeouts, and test groups, use [repository configuration](../configuration/index.md).
+    User config primarily affects UI, display settings, and optional features like recording—it does not change test execution behavior. The one exception is the experimental [load-aware scheduling](../features/load-aware-scheduling.md) feature, which shares test concurrency with the other nextest runs on the machine. For test execution settings like retries, timeouts, and test groups, use [repository configuration](../configuration/index.md).
 
 ## Example configuration
 
@@ -93,4 +93,5 @@ For a complete list of available settings, see the [user config reference](refer
 
 - [User config reference](reference.md) — complete list of user config settings
 - [Record, replay, and rerun](../features/record-replay-rerun/index.md) — recording test runs for later inspection and to rerun failing tests
+- [Load-aware scheduling](../features/load-aware-scheduling.md) — sharing test concurrency with the other nextest runs on a machine
 - [Repository configuration](../configuration/index.md) — per-repository configuration
