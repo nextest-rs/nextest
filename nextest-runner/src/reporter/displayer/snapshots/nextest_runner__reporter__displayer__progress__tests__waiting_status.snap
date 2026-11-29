@@ -1,0 +1,5 @@
+---
+source: nextest-runner/src/reporter/displayer/progress.rs
+expression: msg
+---
+        WAIT [ 00:02:05] my-binary test::my_test

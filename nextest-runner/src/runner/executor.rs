@@ -13,7 +13,7 @@
 
 use super::{
     ChildPid, HandleSignalResult, Interceptor, VersionEnvVars,
-    load_aware_scheduling::LoadAwareScheduling,
+    load_aware_scheduling::{AdmissionGuard, LoadAwareScheduling},
 };
 use crate::{
     config::{
@@ -261,30 +261,42 @@ impl<'a> ExecutorContext<'a> {
             settings.run_extra_args(),
         );
 
+        // Some of this information is only useful for event reporting, but
+        // it's a lot easier to pass it in than to try and hook on additional
+        // information later.
+        let new_packet = |retry_data, delay_before_start| TestPacket {
+            stress_index,
+            test_instance: test.instance,
+            cx: cx.clone(),
+            retry_data,
+            settings: settings.clone(),
+            setup_script_data: setup_script_data.clone(),
+            delay_before_start,
+        };
+
         // Wait for load-aware scheduling before the test is reported as
         // started, so that the time spent waiting for other runs counts
         // neither toward the test's timeouts nor toward its reported duration.
         //
-        // No requests from the dispatcher can reach this unit yet. If the run
-        // is cancelled while the test waits, the dispatcher drops the Started
-        // event below and the unit exits without a result, as for any unit
-        // that is dequeued after cancellation. The waits last no longer than
-        // the tests that are running: those finish or are cancelled, and
-        // release their threads, which admits the waiters.
-        //
         // The admission is held across retries, including the backoff delay
-        // between attempts (zero by default). Releasing it for the delay would
-        // need a second wait for admission that also handles cancellation,
-        // since the dispatcher can reach the unit by then.
+        // between attempts (zero by default).
         let _admission = match &self.load_aware_scheduling {
             Some(scheduling) => {
-                // nextest's own scheduler caps a test's weight at the test
-                // threads too.
-                let weight = settings
-                    .threads_required()
-                    .compute(self.test_threads)
-                    .min(self.test_threads);
-                Some(scheduling.admit(weight, false).await)
+                let packet = new_packet(
+                    RetryData {
+                        attempt: 1,
+                        total_attempts,
+                    },
+                    Duration::ZERO,
+                );
+                match self
+                    .admit_before_start(scheduling, &packet, &settings, &resp_tx)
+                    .await
+                {
+                    Some(admission) => Some(admission),
+                    // The run was cancelled while the test waited.
+                    None => return,
+                }
             }
             None => None,
         };
@@ -342,18 +354,7 @@ impl<'a> ExecutorContext<'a> {
                 }
             }
 
-            // Some of this information is only useful for event reporting, but
-            // it's a lot easier to pass it in than to try and hook on
-            // additional information later.
-            let packet = TestPacket {
-                stress_index,
-                test_instance: test.instance,
-                cx: cx.clone(),
-                retry_data,
-                settings: settings.clone(),
-                setup_script_data: setup_script_data.clone(),
-                delay_before_start: delay,
-            };
+            let packet = new_packet(retry_data, delay);
 
             let run_status = self.run_test(packet.clone(), &resp_tx, &mut req_rx).await;
 
@@ -416,6 +417,50 @@ impl<'a> ExecutorContext<'a> {
     // ---
     // Helper methods
     // ---
+
+    /// Waits until load-aware scheduling admits the test in `packet`, before
+    /// the test is reported as started.
+    ///
+    /// Returns `None` if the dispatcher ends the unit meanwhile, because the
+    /// run was cancelled.
+    async fn admit_before_start(
+        &self,
+        scheduling: &LoadAwareScheduling,
+        packet: &TestPacket<'a>,
+        settings: &TestSettings<'a>,
+        resp_tx: &UnboundedSender<ExecutorEvent<'a>>,
+    ) -> Option<AdmissionGuard> {
+        // nextest's own scheduler caps a test's weight at the test threads
+        // too.
+        let weight = settings
+            .threads_required()
+            .compute(self.test_threads)
+            .min(self.test_threads);
+        let mut admit = std::pin::pin!(scheduling.admit(weight, false));
+        if let Ok(admission) = tokio::time::timeout(SHOW_WAITING_AFTER, admit.as_mut()).await {
+            return Some(admission);
+        }
+
+        // The test waits for other tests, of this run or of others, so let the
+        // dispatcher know. From now on, it can reach this unit, to query it or
+        // to end it.
+        let (req_rx_tx, req_rx_rx) = oneshot::channel();
+        _ = resp_tx.send(ExecutorEvent::WaitingForAdmission {
+            stress_index: packet.stress_index,
+            test_instance: packet.test_instance,
+            req_rx_tx,
+        });
+        // The receiver is dropped if the run is already cancelled.
+        let mut req_rx = req_rx_rx.await.ok()?;
+        let cx = UnitContext {
+            packet: UnitPacket::Test(packet.clone()),
+            slow_after: None,
+        };
+        // Once the test is admitted, this channel is dropped, and Started
+        // sets up a new one. Requests that the dispatcher sends meanwhile are
+        // lost, as are those sent to a unit that exits.
+        wait_for_admission(admit, &cx, &mut req_rx).await
+    }
 
     /// Run an individual setup script in its own process.
     #[instrument(level = "debug", skip(self, resp_tx, req_rx))]
@@ -1392,6 +1437,77 @@ impl<'a> SetupScriptPacket<'a> {
     }
 }
 
+/// Tests not admitted within this are reported as waiting; it also bounds how
+/// long a cancellation takes to reach a test that waits.
+const SHOW_WAITING_AFTER: Duration = Duration::from_millis(20);
+
+/// Waits for `admit`, the admission of the test in `cx` by load-aware
+/// scheduling, while serving the dispatcher's requests over `req_rx`.
+///
+/// Returns `None` without waiting further if the run is cancelled, or if the
+/// dispatcher drops its end of `req_rx`, which is how it ends tests that wait
+/// to start.
+async fn wait_for_admission<'a, G>(
+    admit: impl Future<Output = G>,
+    cx: &UnitContext<'a>,
+    req_rx: &mut UnboundedReceiver<RunUnitRequest<'a>>,
+) -> Option<G> {
+    let mut admit = std::pin::pin!(admit);
+    #[cfg_attr(not(unix), expect(unused_mut))]
+    let mut waiting_stopwatch = crate::time::stopwatch();
+
+    loop {
+        tokio::select! {
+            // Serve requests first, so that a test is not admitted after a
+            // stop or a cancellation that was already sent to it.
+            biased;
+
+            recv = req_rx.recv() => {
+                match recv? {
+                    #[cfg(unix)]
+                    RunUnitRequest::Signal(SignalRequest::Stop(tx)) => {
+                        waiting_stopwatch.pause();
+                        _ = tx.send(());
+                    }
+                    #[cfg(unix)]
+                    RunUnitRequest::Signal(SignalRequest::Continue) => {
+                        if waiting_stopwatch.is_paused() {
+                            waiting_stopwatch.resume();
+                        }
+                    }
+                    RunUnitRequest::Signal(SignalRequest::Shutdown(_))
+                    | RunUnitRequest::OtherCancel => return None,
+                    RunUnitRequest::Query(RunUnitQuery::GetInfo(tx)) => {
+                        _ = tx.send(cx.info_response(
+                            UnitState::Waiting {
+                                waiting_duration: waiting_stopwatch.snapshot().active,
+                            },
+                            no_output(),
+                        ));
+                    }
+                }
+            }
+            // A stopped test is not admitted until it continues.
+            admission = &mut admit, if !waiting_stopwatch.is_paused() => {
+                return Some(admission);
+            }
+        }
+    }
+}
+
+/// The output of a test that has no process, for an info response: the data
+/// model requires one, but it is not shown.
+fn no_output() -> ChildExecutionOutput {
+    ChildExecutionOutput::Output {
+        result: None,
+        output: ChildOutput::Split(ChildSplitOutput {
+            stdout: None,
+            stderr: None,
+        }),
+        errors: None,
+    }
+}
+
 /// Drains the request receiver of any messages.
 fn drain_req_rx<'a>(
     mut receiver: UnboundedReceiver<RunUnitRequest<'a>>,
@@ -1469,16 +1585,7 @@ async fn handle_delay_between_attempts<'a>(
                                         .checked_sub(waiting_snapshot.active)
                                         .unwrap_or_default(),
                                 },
-                                // This field is ignored but our data model
-                                // requires it.
-                                ChildExecutionOutput::Output {
-                                    result: None,
-                                    output: ChildOutput::Split(ChildSplitOutput {
-                                        stdout: None,
-                                        stderr: None,
-                                    }),
-                                    errors: None,
-                                },
+                                no_output(),
                             ),
                         );
                     }
@@ -1702,9 +1809,11 @@ mod tests {
         },
         reporter::events::ChildExecutionOutputDescription,
         runner::ShutdownRequest,
+        signal::ShutdownEvent,
         test_command::pipe_reader_to_child_stdout,
     };
     use std::{
+        future,
         io::{self, PipeWriter, Write},
         task::Poll,
         time::Instant,
@@ -1973,5 +2082,100 @@ mod tests {
                 leak_timeout.period,
             );
         }
+    }
+
+    #[tokio::test]
+    async fn wait_for_admission_answers_queries_until_admitted() {
+        let config = leak_test_config();
+        let cx = leak_test_context(&config);
+        let (req_tx, mut req_rx) = unbounded_channel();
+        let (admit_tx, admit_rx) = oneshot::channel::<()>();
+        let (info_tx, mut info_rx) = unbounded_channel();
+
+        let mut wait = std::pin::pin!(wait_for_admission(admit_rx, &cx, &mut req_rx));
+        assert!(
+            futures::poll!(wait.as_mut()).is_pending(),
+            "the test waits until it is admitted",
+        );
+
+        req_tx
+            .send(RunUnitRequest::Query(RunUnitQuery::GetInfo(info_tx)))
+            .expect("the receiver is open");
+        assert!(
+            futures::poll!(wait.as_mut()).is_pending(),
+            "a query does not end the wait",
+        );
+        let response = info_rx.try_recv().expect("the info query is answered");
+        assert!(
+            matches!(
+                response,
+                InfoResponse::SetupScript(SetupScriptInfoResponse {
+                    state: UnitState::Waiting { .. },
+                    ..
+                })
+            ),
+            "the unit answers that it is waiting, found {response:?}",
+        );
+
+        admit_tx.send(()).expect("the wait is in progress");
+        assert_eq!(wait.await, Some(Ok(())), "the wait ends with the admission");
+    }
+
+    #[tokio::test]
+    async fn wait_for_admission_ends_on_cancellation() {
+        let config = leak_test_config();
+        let cx = leak_test_context(&config);
+
+        for (description, request) in [
+            ("other cancel", Some(RunUnitRequest::OtherCancel)),
+            (
+                "shutdown",
+                Some(RunUnitRequest::Signal(SignalRequest::Shutdown(
+                    ShutdownRequest::Once(ShutdownEvent::TERMINATE),
+                ))),
+            ),
+            ("dropped request channel", None),
+        ] {
+            let (req_tx, mut req_rx) = unbounded_channel();
+            match request {
+                Some(request) => req_tx.send(request).expect("the receiver is open"),
+                None => drop(req_tx),
+            }
+            // The admission never comes, so the wait must end on its own.
+            let admitted = wait_for_admission(future::pending::<()>(), &cx, &mut req_rx).await;
+            assert_eq!(
+                admitted, None,
+                "the wait ends without admission on {description}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wait_for_admission_admits_no_stopped_test() {
+        let config = leak_test_config();
+        let cx = leak_test_context(&config);
+        let (req_tx, mut req_rx) = unbounded_channel();
+        let (stop_tx, mut stop_rx) = unbounded_channel();
+        req_tx
+            .send(RunUnitRequest::Signal(SignalRequest::Stop(stop_tx)))
+            .expect("the receiver is open");
+
+        // The admission is ready, but the stop arrived first.
+        let mut wait = std::pin::pin!(wait_for_admission(future::ready(()), &cx, &mut req_rx));
+        assert!(
+            futures::poll!(wait.as_mut()).is_pending(),
+            "a stopped test is not admitted",
+        );
+        stop_rx.try_recv().expect("the stop is acknowledged");
+
+        req_tx
+            .send(RunUnitRequest::Signal(SignalRequest::Continue))
+            .expect("the receiver is open");
+        assert_eq!(
+            wait.await,
+            Some(()),
+            "the test is admitted once it continues"
+        );
     }
 }

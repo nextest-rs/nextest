@@ -73,6 +73,15 @@ pub(super) enum ExecutorEvent<'a> {
         total: usize,
         status: SetupScriptExecuteStatus<LiveSpec>,
     },
+    // A test is waiting for load-aware scheduling before it starts. This is
+    // followed by Started, unless the dispatcher ends the unit first.
+    WaitingForAdmission {
+        stress_index: Option<StressIndex>,
+        test_instance: TestInstance<'a>,
+        // See the note in the `Started` variant. The dispatcher drops its end
+        // of the channel to end the unit while it waits.
+        req_rx_tx: oneshot::Sender<UnboundedReceiver<RunUnitRequest<'a>>>,
+    },
     Started {
         stress_index: Option<StressIndex>,
         test_instance: TestInstance<'a>,

@@ -661,7 +661,10 @@ impl TestEventKindSummary<LiveSpec> {
             | TestEventKind::InfoResponse { .. }
             | TestEventKind::InfoFinished { .. }
             | TestEventKind::InputEnter { .. }
-            | TestEventKind::RunBeginKill { .. } => return None,
+            | TestEventKind::RunBeginKill { .. }
+            | TestEventKind::TestWaiting { .. }
+            | TestEventKind::SchedulingUpdated { .. }
+            | TestEventKind::SchedulingFinished { .. } => return None,
         })
     }
 }

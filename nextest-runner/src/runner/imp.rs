@@ -636,6 +636,9 @@ impl<'a> TestRunnerInner<'a> {
             global_timeout,
             self.stress_condition.clone(),
             self.expected_outstanding.clone(),
+            self.load_aware_scheduling
+                .as_ref()
+                .map(|scheduling| scheduling.subscribe()),
         );
 
         let executor_cx = ExecutorContext::new(

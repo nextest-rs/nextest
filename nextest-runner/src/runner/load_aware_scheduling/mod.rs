@@ -25,5 +25,9 @@ mod ledger;
 mod policy;
 mod signals;
 
+pub(crate) use admission::AdmissionGuard;
 pub(crate) use imp::{LoadAwareScheduling, warn_disabled};
-pub use imp::{LoadAwareSchedulingConfig, NEXTEST_LOAD_AWARE_SCHEDULING_DIR_ENV};
+pub use imp::{
+    LoadAwareSchedulingConfig, NEXTEST_LOAD_AWARE_SCHEDULING_DIR_ENV, SchedulingSnapshot,
+};
+pub(crate) use policy::HoldBack;

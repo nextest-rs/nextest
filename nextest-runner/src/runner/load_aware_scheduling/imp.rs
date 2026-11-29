@@ -118,8 +118,11 @@ pub(crate) struct LoadAwareScheduling {
 
 /// The state of load-aware scheduling for a run, as of its last sync with
 /// the ledger.
+///
+/// The dispatcher passes this on to the reporter in events, so the type is
+/// public, but its contents are for nextest's own reporter only.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct SchedulingSnapshot {
+pub struct SchedulingSnapshot {
     /// The run's share of the capacity, in test threads.
     pub(crate) share: u32,
     /// The machine-wide capacity, in test threads.
@@ -192,10 +195,6 @@ impl LoadAwareScheduling {
 
     /// Returns a receiver of the run's scheduling state, which is updated after
     /// every sync with the ledger.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the reporter will show the scheduling state")
-    )]
     pub(crate) fn subscribe(&self) -> watch::Receiver<SchedulingSnapshot> {
         self.snapshot.clone()
     }

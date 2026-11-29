@@ -20,7 +20,7 @@ use crate::{
     errors::{ChildError, ChildFdError, ChildStartError, ErrorList},
     list::{OwnedTestInstanceId, TestInstanceId, TestList},
     output_spec::{LiveSpec, OutputSpec, SerializableOutputSpec},
-    runner::{StressCondition, StressCount},
+    runner::{SchedulingSnapshot, StressCondition, StressCount},
     test_output::{ChildExecutionOutput, ChildOutput, ChildSingleOutput},
 };
 use chrono::{DateTime, FixedOffset};
@@ -29,7 +29,8 @@ use quick_junit::ReportUuid;
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 use std::{
-    collections::BTreeMap, ffi::c_int, fmt, num::NonZero, process::ExitStatus, time::Duration,
+    collections::BTreeMap, ffi::c_int, fmt, num::NonZero, ops::RangeInclusive, process::ExitStatus,
+    time::Duration,
 };
 
 /// The signal number for SIGTERM.
@@ -191,6 +192,18 @@ pub enum TestEventKind<'a> {
         run_status: SetupScriptExecuteStatus<LiveSpec>,
     },
 
+    /// A test is waiting for load-aware scheduling to let it start.
+    ///
+    /// This is followed by [`Self::TestStarted`] for the same test, unless
+    /// the run is cancelled first: a cancelled run starts no waiting test.
+    TestWaiting {
+        /// If a stress test is being run, the stress index, starting from 0.
+        stress_index: Option<StressIndex>,
+
+        /// The test instance that is waiting.
+        test_instance: TestInstanceId<'a>,
+    },
+
     // TODO: add events for BinaryStarted and BinaryFinished? May want a slightly different way to
     // do things, maybe a couple of reporter traits (one for the run as a whole and one for each
     // binary).
@@ -329,8 +342,8 @@ pub enum TestEventKind<'a> {
 
     /// An information request was received.
     InfoStarted {
-        /// The number of tasks currently running. This is the same as the
-        /// number of expected responses.
+        /// The number of tasks currently running or waiting to start. This is
+        /// the same as the number of expected responses.
         total: usize,
 
         /// Statistics for the run.
@@ -412,6 +425,25 @@ pub enum TestEventKind<'a> {
         running: usize,
     },
 
+    /// The state of load-aware scheduling changed: the number of tests
+    /// waiting to start, or the run's scheduling state as of its last sync
+    /// with the other runs.
+    ///
+    /// This is only sent if load-aware scheduling is enabled.
+    SchedulingUpdated {
+        /// The new state.
+        progress: SchedulingProgress,
+    },
+
+    /// A summary of load-aware scheduling over the run, sent just before
+    /// [`Self::RunFinished`].
+    ///
+    /// This is only sent if load-aware scheduling is enabled.
+    SchedulingFinished {
+        /// The summary.
+        summary: SchedulingSummary,
+    },
+
     /// When running stress tests serially, a sub-run finished.
     StressSubRunFinished {
         /// The amount of progress completed so far.
@@ -444,6 +476,65 @@ pub enum TestEventKind<'a> {
         /// did not produce any events.
         outstanding_not_seen: Option<TestsNotSeen>,
     },
+}
+
+/// The state of load-aware scheduling during a run.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SchedulingProgress {
+    /// The number of tests waiting to start.
+    pub waiting: usize,
+
+    /// The run's scheduling state as of its last sync with the other runs.
+    pub snapshot: SchedulingSnapshot,
+}
+
+/// A summary of load-aware scheduling over a run.
+///
+/// Only the tests that were reported as waiting count as having waited: a
+/// test that is admitted right away, as is usual while the run's share has
+/// room, does not.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SchedulingSummary {
+    /// The number of tests that waited to start.
+    pub waited: usize,
+
+    /// The time that tests waited to start, added up.
+    pub total_wait: Duration,
+
+    /// The longest time that a test waited to start.
+    pub longest_wait: Duration,
+
+    /// The range of capacities seen, in test threads, if the run synced.
+    pub capacity: Option<RangeInclusive<u32>>,
+
+    /// The most runs seen sharing the machine at once, including this one.
+    pub max_runs: usize,
+
+    /// Whether runs of an incompatible version of nextest were seen.
+    pub saw_incompatible: bool,
+}
+
+impl SchedulingSummary {
+    /// Records that a test waited `wait` to start.
+    pub(crate) fn on_wait(&mut self, wait: Duration) {
+        self.waited += 1;
+        self.total_wait += wait;
+        self.longest_wait = self.longest_wait.max(wait);
+    }
+
+    /// Records a new scheduling state.
+    pub(crate) fn on_snapshot(&mut self, snapshot: &SchedulingSnapshot) {
+        // The snapshot before the first successful sync counts no runs.
+        if snapshot.runs > 0 {
+            let capacity = snapshot.capacity;
+            self.capacity = Some(match &self.capacity {
+                Some(range) => (*range.start()).min(capacity)..=(*range.end()).max(capacity),
+                None => capacity..=capacity,
+            });
+            self.max_runs = self.max_runs.max(snapshot.runs);
+        }
+        self.saw_incompatible |= snapshot.incompatible;
+    }
 }
 
 /// Tests that were expected to run but were not seen during a rerun.
@@ -2581,6 +2672,13 @@ pub enum UnitState {
         slow_after: Option<Duration>,
     },
 
+    /// The test is waiting for load-aware scheduling to let it start. (Only
+    /// relevant for tests.)
+    Waiting {
+        /// How long has been spent waiting so far.
+        waiting_duration: Duration,
+    },
+
     /// A delay is being waited out before the next attempt of the test is
     /// started. (Only relevant for tests.)
     DelayBeforeNextAttempt {
@@ -2606,7 +2704,7 @@ impl UnitState {
             | UnitState::Exiting { .. }
             | UnitState::Terminating(_)
             | UnitState::Exited { .. } => true,
-            UnitState::DelayBeforeNextAttempt { .. } => false,
+            UnitState::Waiting { .. } | UnitState::DelayBeforeNextAttempt { .. } => false,
         }
     }
 }
