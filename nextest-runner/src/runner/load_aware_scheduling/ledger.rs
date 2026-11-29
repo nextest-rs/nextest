@@ -16,7 +16,7 @@
 
 use super::{
     policy::{Claim, HoldBack, TotalDemand, fair_shares, next_capacity},
-    signals::{Counters, Interval, MemoryPressure, Reading, Sample},
+    signals::{Counters, CpuWait, Interval, MemoryPressure, Reading, Sample},
 };
 use crate::helpers::file_lock::{FileLockError, FileLockKind, acquire_lock_with_retry};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -132,6 +132,11 @@ struct RunEntry {
     running: u32,
     /// When the run last synced, in milliseconds since the Unix epoch.
     heartbeat_ms: u64,
+    /// How long the run's tests waited for a CPU between its last two syncs,
+    /// or `None` if none ran. This is written even if it is `None`, so that
+    /// the value from an earlier sync does not survive the merge into the
+    /// entry.
+    cpu_wait: Option<CpuWait>,
 }
 
 /// What a run reports to the ledger.
@@ -144,6 +149,8 @@ pub(super) struct SyncInput<'a> {
     /// waits.
     pub(super) next_weight: u32,
     pub(super) running: u32,
+    /// How long the run's tests waited for a CPU since the last sync.
+    pub(super) cpu_wait: Option<CpuWait>,
     /// The number of logical CPUs that the run may use.
     pub(super) cores: u32,
 }
@@ -166,6 +173,9 @@ pub(super) struct SyncOutput {
     pub(super) demand: TotalDemand,
     /// The reading the capacity was updated from, if this sync updated it.
     pub(super) reading: Option<Reading>,
+    /// The share of their runnable time that the runs' tests waited for a
+    /// CPU, as of this sync.
+    pub(super) cpu_wait: Option<f64>,
 }
 
 /// An error accessing the ledger.
@@ -516,11 +526,23 @@ impl LedgerState {
                 next_weight: input.next_weight,
                 running: input.running,
                 heartbeat_ms: now,
+                cpu_wait: input.cpu_wait,
             },
         );
 
         let demand = self.demand();
-        let (capacity, reading) = self.update_capacity(input, now, demand, sample);
+        // Only the waits reported since the capacity was last updated count,
+        // as the design document's _Telling full from oversubscribed_ explains.
+        let decided_ms = self.capacity.map_or(0, |capacity| capacity.updated_ms);
+        let cpu_wait = CpuWait::share(
+            self.runs
+                .values()
+                // A wait reported in the future was reported before the clock
+                // went back, and possibly before the last update.
+                .filter(|run| run.heartbeat_ms > decided_ms && run.heartbeat_ms <= now)
+                .filter_map(|run| run.cpu_wait),
+        );
+        let (capacity, reading) = self.update_capacity(input, now, demand, cpu_wait, sample);
 
         let share = self
             .runs
@@ -537,6 +559,7 @@ impl LedgerState {
             runs: self.runs.len(),
             demand,
             reading,
+            cpu_wait,
         }
     }
 
@@ -587,6 +610,7 @@ impl LedgerState {
         input: SyncInput<'_>,
         now: u64,
         demand: TotalDemand,
+        cpu_wait: Option<f64>,
         sample: impl FnOnce() -> Sample,
     ) -> (CapacityState, Option<Reading>) {
         let current = match self.capacity {
@@ -643,7 +667,7 @@ impl LedgerState {
                 if cached && current.hold_back == Some(HoldBack::MemoryPressure) {
                     reading.memory = reading.memory.max(MemoryPressure::Elevated);
                 }
-                let decision = next_capacity(current.threads, &reading, demand);
+                let decision = next_capacity(current.threads, &reading, cpu_wait, demand);
                 let baseline = current
                     .counters
                     .map_or(sampled, |prev| sampled.baseline_after(&prev));
@@ -714,6 +738,7 @@ mod tests {
             wanted,
             next_weight: u32::from(wanted > held),
             running: held,
+            cpu_wait: None,
             cores: 8,
         }
     }
@@ -889,6 +914,18 @@ mod tests {
     fn a_clock_that_went_back_does_not_hold_the_capacity() {
         let mut state = LedgerState::default();
         state.set_capacity(4, 10_000, Some(counters(10_000, 1, 0.0)), None, 8);
+        let b = RunEntry {
+            held: 4,
+            wanted: 4,
+            next_weight: 0,
+            running: 4,
+            heartbeat_ms: 10_000,
+            cpu_wait: Some(CpuWait {
+                runnable: 4.0,
+                waiting: 2.0,
+            }),
+        };
+        state.runs.insert("b".to_owned(), b);
         // The clock went back by a second.
         let out = state.sync(input("a", 4, 14), 9_000, || {
             Sample::Counters(counters(9_000, 2, 0.0))
@@ -902,6 +939,10 @@ mod tests {
             Sample::Counters(counters(9_300, 3, 1.0))
         });
         assert_eq!(out.capacity, 8, "and the next reading updates the capacity");
+        assert_eq!(
+            out.cpu_wait, None,
+            "a wait reported before the clock went back is ignored"
+        );
     }
 
     #[test]
@@ -1022,6 +1063,7 @@ mod tests {
                     next_weight: 1,
                     running,
                     heartbeat_ms: 10_000,
+                    cpu_wait: None,
                 };
                 state.runs.insert(key.to_owned(), entry);
             }
@@ -1058,6 +1100,7 @@ mod tests {
                 next_weight,
                 running: 4,
                 heartbeat_ms: 10_000,
+                cpu_wait: None,
             };
             state.runs.insert("b".to_owned(), entry);
             let input = |key| SyncInput {
@@ -1075,6 +1118,83 @@ mod tests {
             assert!(out.reading.is_some(), "{case}: the capacity was updated");
             assert_eq!(out.capacity, expected, "{case}");
         }
+    }
+
+    #[test]
+    fn the_capacity_follows_the_cpu_wait_of_every_run() {
+        let wait = |runnable, waiting| Some(CpuWait { runnable, waiting });
+        // Run a's tests wait half of their runnable time, and run b's do not.
+        // With b's weight, the share is 2 / (4 + b's runnable threads). The
+        // capacity was last updated at 10,000.
+        let cases = [
+            (
+                "a larger run of busy tests: 5%, full",
+                10_200,
+                36.0,
+                8,
+                0.05,
+            ),
+            ("an equal run: 25%, oversubscribed", 10_200, 4.0, 7, 0.25),
+            (
+                "a wait reported before the last update is ignored: 50%",
+                10_000,
+                36.0,
+                7,
+                0.5,
+            ),
+        ];
+        for (case, b_heartbeat_ms, b_runnable, expected, expected_share) in cases {
+            let mut state = LedgerState::default();
+            state.set_capacity(8, 10_000, Some(counters(10_000, 0, 0.0)), None, 8);
+            let b = RunEntry {
+                held: 4,
+                wanted: 14,
+                next_weight: 1,
+                running: 4,
+                heartbeat_ms: b_heartbeat_ms,
+                cpu_wait: wait(b_runnable, 0.0),
+            };
+            state.runs.insert("b".to_owned(), b);
+            let input = SyncInput {
+                cpu_wait: wait(4.0, 2.0),
+                ..input("a", 4, 14)
+            };
+            let out = state.sync(input, 10_300, || Sample::Counters(counters(10_300, 1, 0.0)));
+            assert_eq!(out.capacity, expected, "{case}");
+            assert_eq!(out.cpu_wait, Some(expected_share), "{case}");
+            assert_eq!(out.hold_back, Some(HoldBack::CpuSaturated), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_wait_that_is_gone_is_cleared() {
+        let dir = Utf8TempDir::new().unwrap();
+        let ledger = Ledger::open(dir.path()).unwrap();
+        let wait = CpuWait {
+            runnable: 2.0,
+            waiting: 0.5,
+        };
+        let busy = SyncInput {
+            cpu_wait: Some(wait),
+            ..input("a", 2, 2)
+        };
+        ledger
+            .sync(busy, || 10_000, || Sample::Unsupported)
+            .unwrap();
+        let json = read_json(&ledger_path(&dir));
+        assert_eq!(
+            json["runs"]["a"]["cpu-wait"],
+            json!({ "runnable": 2.0, "waiting": 0.5 })
+        );
+        ledger
+            .sync(input("a", 0, 0), || 10_100, || Sample::Unsupported)
+            .unwrap();
+        let json = read_json(&ledger_path(&dir));
+        assert_eq!(
+            json["runs"]["a"]["cpu-wait"],
+            Value::Null,
+            "a wait from an earlier sync does not survive the merge"
+        );
     }
 
     #[test]
@@ -1110,6 +1230,10 @@ mod tests {
         expected["runs"]["a"]["next-weight"] = 1.into();
         expected["runs"]["a"]["running"] = 0.into();
         expected["runs"]["a"]["heartbeat-ms"] = 10_100.into();
+        expected["runs"]["a"]["cpu-wait"] = Value::Null;
+        // An optional field that this version knows, and that an entry lacks,
+        // is written as `null`.
+        expected["runs"]["b"]["cpu-wait"] = Value::Null;
         assert_eq!(
             read_json(&path),
             expected,

@@ -1,7 +1,7 @@
 // Copyright (c) The nextest Contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Machine-wide CPU and memory signals.
+//! Machine-wide CPU and memory signals, and the CPU wait of a run's tests.
 //!
 //! Each platform module reads raw cumulative counters into [`Counters`]. The
 //! interpretation of two samples ([`Counters::reading_since`]) is shared and
@@ -10,18 +10,15 @@
 //! another (the counters are machine-wide, and the previous sample is stored
 //! in the ledger).
 //!
-//! The signals per platform are:
+//! Each platform module also observes the run's test processes, to tell how
+//! long they wait for a CPU ([`wait`]). That needs no privileges: only
+//! processes of the same user are observed.
 //!
-//! | Platform | CPU idle | Memory pressure |
-//! |----------|----------|-----------------|
-//! | Linux    | `/proc/stat` | PSI `memory some`/`full`, or `pswpin` without PSI |
-//! | macOS    | `host_statistics` ticks | swap-ins and compressor decompressions |
-//! | Windows  | `GetSystemTimes` | available physical memory |
-//!
-//! On other platforms, no counters are read, and test concurrency is not limited by
-//! load.
+//! See [_Signals per platform_](https://nexte.st/docs/design/architecture/load-aware-scheduling/#signals-per-platform)
+//! for what each platform reads.
 
 mod imp;
+mod wait;
 
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
@@ -45,3 +42,4 @@ mod os;
 mod linux_text;
 
 pub(super) use imp::{Counters, Interval, MemoryPressure, Reading, Sample, read};
+pub(super) use wait::{CpuWait, TestProcess, TestProcesses};

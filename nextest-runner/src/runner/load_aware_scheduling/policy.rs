@@ -21,6 +21,34 @@ const IDLE_CORES_LOW: f64 = 0.5;
 /// single-threaded test fits.
 const IDLE_CORES_HIGH: f64 = 1.0;
 
+/// At or above this share of their runnable time spent waiting for a CPU, the
+/// runs' tests are slowed down by more runnable threads than there are CPUs:
+/// the CPU is oversubscribed, and the capacity shrinks.
+///
+/// This was chosen from CPU-bound tests, one thread each, on otherwise quiet
+/// machines. On a 14-core Mac (10 performance and 4 efficiency cores, with
+/// about 0.6 cores of background load), 13 tests waited 1.8% of the time, 14
+/// tests 4.3%, 15 tests 11%, and 16 tests 17%. On 28 logical CPUs under
+/// Linux, 28 tests waited 0.1%, 29 tests 3.5%, 30 tests 6.9%, and 32 tests
+/// 13%. On 16 logical CPUs under Windows, with the sampler on the same
+/// machine, 15 tests had threads ready to run 0.2% of the time, 16 tests 5.8%,
+/// and 17 tests 11%. So below this threshold, the CPU is full, but no more
+/// than a tenth oversubscribed.
+const CPU_WAIT_HIGH: f64 = 0.10;
+
+/// Below this share of their runnable time spent waiting for a CPU, the runs'
+/// tests hardly wait: they run steadily, and idle cores are room that more
+/// tests like them would use. The capacity then grows by all of the idle
+/// cores, and grows with half an idle core already.
+///
+/// With the CPU-bound tests above, the wait stayed below this while there were
+/// fewer tests than CPUs, and passed it about when there were as many. With 4
+/// concurrent runs of such tests on the same Mac and Windows machines, growing
+/// this way shortened the runs by 1-4% compared with growing only by half of
+/// at least one idle core, and kept the median reported duration within 2% of
+/// a lone run's. A threshold of 5% shortened them less.
+const CPU_WAIT_LOW: f64 = 0.03;
+
 /// The combined demand of all live runs, in test threads.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct TotalDemand {
@@ -58,10 +86,26 @@ pub(super) struct Decision {
 /// Computes the next machine-wide capacity from the current one, by the rules
 /// in [_The capacity_].
 ///
+/// `cpu_wait` is the share of the runnable time of the runs' tests that they
+/// spent waiting for a CPU, if tests were running. With an idle core, that is
+/// the time to wake up a thread: two threads that ping-pong over a pipe on an
+/// otherwise idle Mac wait a quarter of the time.
+///
 /// [_The capacity_]: https://nexte.st/docs/design/architecture/load-aware-scheduling/#the-capacity
-pub(super) fn next_capacity(current: u32, reading: &Reading, demand: TotalDemand) -> Decision {
+pub(super) fn next_capacity(
+    current: u32,
+    reading: &Reading,
+    cpu_wait: Option<f64>,
+    demand: TotalDemand,
+) -> Decision {
     let idle_core = reading.idle_cores >= IDLE_CORES_HIGH;
-    let oversubscribed = reading.idle_cores < IDLE_CORES_LOW;
+    let steady = cpu_wait.is_some_and(|wait| wait < CPU_WAIT_LOW);
+    let room = idle_core || (steady && reading.idle_cores >= IDLE_CORES_LOW);
+    let oversubscribed = !idle_core
+        && match cpu_wait {
+            Some(wait) => wait >= CPU_WAIT_HIGH,
+            None => reading.idle_cores < IDLE_CORES_LOW,
+        };
     let draining = demand.held > current;
     let filled = demand.held >= current || demand.blocked;
     let memory = Some(HoldBack::MemoryPressure);
@@ -73,12 +117,16 @@ pub(super) fn next_capacity(current: u32, reading: &Reading, demand: TotalDemand
         MemoryPressure::Severe => (current / 2, memory),
         _ if oversubscribed => (current.saturating_sub((current / 8).max(1)), cpu),
         MemoryPressure::Elevated => (current, memory),
-        MemoryPressure::Normal if idle_core && filled && demand.wanted > current => {
+        MemoryPressure::Normal if room && filled && demand.wanted > current => {
+            let idle = if steady {
+                reading.idle_cores
+            } else {
+                reading.idle_cores / 2.0
+            };
             // Truncation is intended: grow by whole threads.
-            let step = (reading.idle_cores / 2.0) as u32;
-            (current.saturating_add(step.max(1)), None)
+            (current.saturating_add((idle as u32).max(1)), None)
         }
-        MemoryPressure::Normal if idle_core => (current, None),
+        MemoryPressure::Normal if room => (current, None),
         MemoryPressure::Normal => (current, cpu),
     };
     let threads = next.min(demand.wanted).max(1);
@@ -172,9 +220,17 @@ mod tests {
         }
     }
 
-    /// A case name, the current capacity, the reading, the demand, and the
-    /// expected decision.
-    type CapacityCase<'a> = (&'a str, u32, Reading, TotalDemand, u32, Option<HoldBack>);
+    /// A case name, the current capacity, the reading, the CPU wait of the
+    /// tests, the demand, and the expected decision.
+    type CapacityCase<'a> = (
+        &'a str,
+        u32,
+        Reading,
+        Option<f64>,
+        TotalDemand,
+        u32,
+        Option<HoldBack>,
+    );
 
     #[test]
     fn next_capacity_cases() {
@@ -190,6 +246,7 @@ mod tests {
                 "grows by half the idle cores",
                 4,
                 idle(6.0),
+                None,
                 demand(4, 100),
                 7,
                 None,
@@ -198,6 +255,7 @@ mod tests {
                 "grows by at least one with barely enough idle cores",
                 4,
                 idle(1.0),
+                None,
                 demand(4, 100),
                 5,
                 None,
@@ -206,6 +264,7 @@ mod tests {
                 "capped at what the runs want",
                 4,
                 idle(12.0),
+                None,
                 demand(4, 6),
                 6,
                 None,
@@ -214,6 +273,7 @@ mod tests {
                 "no growth without unmet demand",
                 4,
                 idle(12.0),
+                None,
                 demand(4, 4),
                 4,
                 None,
@@ -222,6 +282,7 @@ mod tests {
                 "unused capacity is given back",
                 20,
                 idle(12.0),
+                None,
                 demand(20, 3),
                 3,
                 None,
@@ -230,25 +291,117 @@ mod tests {
                 "never drops below one",
                 20,
                 idle(12.0),
+                None,
                 demand(20, 0),
                 1,
                 None,
             ),
-            // An almost full CPU.
-            ("almost full: holds", 9, idle(0.7), demand(9, 100), 9, cpu),
             (
-                "almost full, without unmet demand: not held back",
+                "tests that hardly wait: grows by all the idle cores",
+                4,
+                idle(6.0),
+                Some(0.01),
+                demand(4, 100),
+                10,
+                None,
+            ),
+            (
+                "tests that hardly wait: grows by at least one",
+                4,
+                idle(1.0),
+                Some(0.0),
+                demand(4, 100),
+                5,
+                None,
+            ),
+            (
+                "tests that hardly wait, almost full: grows by one",
                 9,
                 idle(0.7),
+                Some(0.0),
+                demand(9, 100),
+                10,
+                None,
+            ),
+            (
+                "tests that hardly wait, almost full, without unmet demand: not held back",
+                9,
+                idle(0.7),
+                Some(0.0),
                 demand(9, 9),
                 9,
                 None,
             ),
+            (
+                "with an idle core, a wait is wake-up latency: grows",
+                16,
+                idle(3.0),
+                Some(0.4),
+                demand(16, 100),
+                17,
+                None,
+            ),
             // A full CPU.
             (
-                "full: shrinks by an eighth",
+                "full, with tests that hardly wait: holds",
                 16,
                 idle(0.2),
+                Some(0.04),
+                demand(16, 100),
+                16,
+                cpu,
+            ),
+            (
+                "almost full, with tests that wait a little: holds",
+                9,
+                idle(0.7),
+                Some(0.05),
+                demand(9, 100),
+                9,
+                cpu,
+            ),
+            (
+                "almost full, without a wait: holds",
+                9,
+                idle(0.7),
+                None,
+                demand(9, 100),
+                9,
+                cpu,
+            ),
+            (
+                "full, without unmet demand: not held back",
+                9,
+                idle(0.2),
+                Some(0.0),
+                demand(9, 9),
+                9,
+                None,
+            ),
+            // An oversubscribed CPU.
+            (
+                "tests that wait: shrinks by an eighth",
+                16,
+                idle(0.2),
+                Some(0.11),
+                demand(16, 100),
+                14,
+                cpu,
+            ),
+            (
+                "almost full, with tests that wait: shrinks",
+                16,
+                idle(0.7),
+                Some(0.2),
+                demand(16, 100),
+                14,
+                cpu,
+            ),
+            (
+                "full, without a wait: shrinks by an eighth",
+                16,
+                idle(0.2),
+                None,
                 demand(16, 100),
                 14,
                 cpu,
@@ -257,6 +410,7 @@ mod tests {
                 "shrinks by at least one",
                 8,
                 idle(0.2),
+                Some(0.5),
                 demand(8, 100),
                 7,
                 cpu,
@@ -265,6 +419,7 @@ mod tests {
                 "shrinks by one from a small capacity",
                 3,
                 idle(0.2),
+                None,
                 demand(3, 100),
                 2,
                 cpu,
@@ -273,6 +428,7 @@ mod tests {
                 "does not drop below one",
                 1,
                 idle(0.2),
+                Some(0.5),
                 demand(1, 100),
                 1,
                 cpu,
@@ -282,6 +438,7 @@ mod tests {
                 "elevated memory pressure holds",
                 16,
                 reading(8.0, Elevated),
+                None,
                 demand(16, 100),
                 16,
                 memory,
@@ -290,6 +447,7 @@ mod tests {
                 "elevated memory pressure without unmet demand: not held back",
                 4,
                 reading(8.0, Elevated),
+                None,
                 demand(4, 4),
                 4,
                 None,
@@ -298,6 +456,7 @@ mod tests {
                 "severe memory pressure halves",
                 16,
                 reading(8.0, Severe),
+                None,
                 demand(16, 100),
                 8,
                 memory,
@@ -306,23 +465,35 @@ mod tests {
                 "severe memory pressure does not drop below one",
                 1,
                 reading(8.0, Severe),
+                None,
                 demand(1, 100),
                 1,
                 memory,
             ),
             (
-                "a full CPU still shrinks under elevated memory pressure",
+                "an oversubscribed CPU still shrinks under elevated memory pressure",
                 16,
                 reading(0.1, Elevated),
+                Some(0.3),
                 demand(16, 100),
                 14,
                 cpu,
             ),
+            (
+                "a full CPU under elevated memory pressure holds for memory",
+                16,
+                reading(0.1, Elevated),
+                Some(0.0),
+                demand(16, 100),
+                16,
+                memory,
+            ),
             // Waiting for the last decision to take effect.
             (
-                "full while the runs still hold more than the capacity: holds",
+                "oversubscribed while the runs still hold more than the capacity: holds",
                 8,
                 idle(0.1),
+                Some(0.3),
                 demand(10, 100),
                 8,
                 cpu,
@@ -331,6 +502,7 @@ mod tests {
                 "severe memory pressure while the runs still hold more than the capacity: holds",
                 8,
                 reading(4.0, Severe),
+                None,
                 demand(10, 100),
                 8,
                 memory,
@@ -339,23 +511,33 @@ mod tests {
                 "tests admitted under the last growth have not started yet: holds",
                 8,
                 idle(6.0),
+                None,
                 demand(5, 100),
                 8,
                 None,
             ),
-            ("filled: grows", 8, idle(6.0), demand(8, 100), 11, None),
+            (
+                "filled: grows",
+                8,
+                idle(6.0),
+                None,
+                demand(8, 100),
+                11,
+                None,
+            ),
             (
                 "weights that cannot fill the capacity exactly still count as filled",
                 8,
                 idle(6.0),
+                None,
                 blocked,
                 11,
                 None,
             ),
         ];
-        for &(case, current, reading, demand, threads, hold_back) in cases {
+        for &(case, current, reading, cpu_wait, demand, threads, hold_back) in cases {
             assert_eq!(
-                next_capacity(current, &reading, demand),
+                next_capacity(current, &reading, cpu_wait, demand),
                 Decision { threads, hold_back },
                 "{case}"
             );
@@ -363,32 +545,45 @@ mod tests {
     }
 
     /// Simulates runs of single-threaded CPU-bound tests that fill whatever
-    /// capacity they get, on a machine with `cores` cores and nothing else to
-    /// run.
-    fn simulate(cores: u32, steps: usize) -> Vec<u32> {
+    /// capacity they get, on a machine with `cores` cores that also runs
+    /// `outside` CPU-bound threads of other programs, all scheduled fairly.
+    fn simulate(cores: u32, outside: u32, steps: usize) -> Vec<u32> {
         let mut capacity = 1;
         let mut history = Vec::new();
         for _ in 0..steps {
             let held = capacity;
-            let idle_cores = f64::from(cores.saturating_sub(held));
-            capacity = next_capacity(capacity, &idle(idle_cores), demand(held, 64)).threads;
+            let runnable = held + outside;
+            let idle_cores = f64::from(cores.saturating_sub(runnable));
+            let cpu_wait = f64::from(runnable.saturating_sub(cores)) / f64::from(runnable);
+            capacity = next_capacity(
+                capacity,
+                &idle(idle_cores),
+                Some(cpu_wait),
+                demand(held, 64),
+            )
+            .threads;
             history.push(capacity);
         }
         history
     }
 
     #[test]
-    fn cpu_bound_tests_use_small_and_large_machines() {
-        for cores in [2, 3, 4, 14, 64] {
-            let history = simulate(cores, 200);
-            let steady = &history[100..];
-            let min = *steady.iter().min().unwrap();
-            let max = *steady.iter().max().unwrap();
-            // A full CPU shrinks the capacity by an eighth, and idle cores
-            // grow it back.
+    fn cpu_bound_tests_fill_the_cpu_and_stay() {
+        for (cores, outside, expected) in [
+            (2, 0, 2),
+            (3, 0, 3),
+            (4, 0, 4),
+            (14, 0, 14),
+            (64, 0, 64),
+            (14, 4, 10),
+            (14, 14, 1),
+            (64, 100, 1),
+        ] {
+            let history = simulate(cores, outside, 200);
             assert!(
-                min + (cores / 8).max(1) >= cores && max <= cores,
-                "{cores} cores: steady state between {min} and {max}, history {history:?}"
+                history[100..].iter().all(|&capacity| capacity == expected),
+                "{cores} cores, {outside} outside threads: expected a steady {expected}, \
+                 history {history:?}"
             );
         }
     }

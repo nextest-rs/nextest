@@ -83,6 +83,21 @@ pub(super) fn parse_vmstat(text: &str, key: &str) -> Option<u64> {
     })
 }
 
+/// Parses a `/proc/<pid>/task/<tid>/schedstat` file into the thread's time on
+/// a CPU and its time waiting on a run queue, in nanoseconds:
+///
+/// ```text
+/// 27297577 1050 5
+/// ```
+///
+/// The third field, the number of times the thread ran, is not needed.
+pub(super) fn parse_schedstat(text: &str) -> Option<(u64, u64)> {
+    let mut fields = text
+        .split_ascii_whitespace()
+        .map(|field| field.parse().ok());
+    Some((fields.next()??, fields.next()??))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,6 +164,20 @@ mod tests {
         ];
         for (case, text, expected) in cases {
             assert_eq!(parse_psi(text), expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn schedstat_files() {
+        let cases = [
+            ("a thread", "27297577 1050 5\n", Some((27297577, 1050))),
+            ("without CONFIG_SCHED_INFO", "0 0 0\n", Some((0, 0))),
+            ("too few fields", "27297577\n", None),
+            ("not a number", "x 1050 5\n", None),
+            ("empty", "", None),
+        ];
+        for (case, text, expected) in cases {
+            assert_eq!(parse_schedstat(text), expected, "{case}");
         }
     }
 

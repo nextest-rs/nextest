@@ -9,6 +9,7 @@
 //! the run's share of the machine has room for them, and dropping a guard
 //! releases the test's threads.
 
+use super::signals::TestProcess;
 use std::{collections::VecDeque, sync::mpsc, time::Instant};
 use tokio::sync::oneshot;
 use tracing::debug;
@@ -30,6 +31,11 @@ pub(super) enum Request {
     },
     /// An admitted test that needed `weight` test threads is done.
     Release { weight: u32 },
+    /// Sample how long the process of a test waits for a CPU, until it is
+    /// untracked under the same `id`.
+    Track { id: u64, process: TestProcess },
+    /// The process tracked under `id` was reaped.
+    Untrack { id: u64 },
     /// The run is over.
     Stop,
 }
