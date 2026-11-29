@@ -11,7 +11,10 @@
 //! just a better abstraction, it also provides a better user experience (less
 //! inconsistent state).
 
-use super::{ChildPid, HandleSignalResult, Interceptor, VersionEnvVars};
+use super::{
+    ChildPid, HandleSignalResult, Interceptor, VersionEnvVars,
+    load_aware_scheduling::LoadAwareScheduling,
+};
 use crate::{
     config::{
         core::EvaluatableProfile,
@@ -79,6 +82,7 @@ pub(super) struct ExecutorContext<'a> {
     force_flaky_result: Option<FlakyResult>,
     interceptor: Interceptor,
     version_env_vars: VersionEnvVars,
+    load_aware_scheduling: Option<Arc<LoadAwareScheduling>>,
 }
 
 impl<'a> ExecutorContext<'a> {
@@ -95,6 +99,7 @@ impl<'a> ExecutorContext<'a> {
         force_flaky_result: Option<FlakyResult>,
         interceptor: Interceptor,
         version_env_vars: VersionEnvVars,
+        load_aware_scheduling: Option<Arc<LoadAwareScheduling>>,
     ) -> Self {
         Self {
             run_id,
@@ -108,6 +113,7 @@ impl<'a> ExecutorContext<'a> {
             force_flaky_result,
             interceptor,
             version_env_vars,
+            load_aware_scheduling,
         }
     }
 
@@ -254,6 +260,34 @@ impl<'a> ExecutorContext<'a> {
             settings.run_wrapper(),
             settings.run_extra_args(),
         );
+
+        // Wait for load-aware scheduling before the test is reported as
+        // started, so that the time spent waiting for other runs counts
+        // neither toward the test's timeouts nor toward its reported duration.
+        //
+        // No requests from the dispatcher can reach this unit yet. If the run
+        // is cancelled while the test waits, the dispatcher drops the Started
+        // event below and the unit exits without a result, as for any unit
+        // that is dequeued after cancellation. The waits last no longer than
+        // the tests that are running: those finish or are cancelled, and
+        // release their threads, which admits the waiters.
+        //
+        // The admission is held across retries, including the backoff delay
+        // between attempts (zero by default). Releasing it for the delay would
+        // need a second wait for admission that also handles cancellation,
+        // since the dispatcher can reach the unit by then.
+        let _admission = match &self.load_aware_scheduling {
+            Some(scheduling) => {
+                // nextest's own scheduler caps a test's weight at the test
+                // threads too.
+                let weight = settings
+                    .threads_required()
+                    .compute(self.test_threads)
+                    .min(self.test_threads);
+                Some(scheduling.admit(weight, false).await)
+            }
+            None => None,
+        };
 
         // Wait for the Started event to be processed by the
         // execution future.
