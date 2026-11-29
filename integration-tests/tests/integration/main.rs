@@ -41,6 +41,7 @@ mod fixtures;
 mod interceptor;
 mod large_alloc;
 mod list_progress;
+mod load_aware_scheduling;
 mod record_replay;
 #[cfg(unix)]
 mod sigttou;

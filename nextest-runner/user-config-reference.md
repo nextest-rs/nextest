@@ -35,6 +35,19 @@ Experimental features are configured under `[experimental]`.
   record = true
   ```
 
+### `experimental.load-aware-scheduling`
+
+- **Type**: Boolean
+- **Description**: Enables load-aware scheduling: shares test concurrency with the other nextest runs on the machine, following CPU and memory load.
+- **Documentation**: [_Load-aware scheduling_](../features/load-aware-scheduling.md)
+- **Default**: `false`
+- **Environment variable**: `NEXTEST_EXPERIMENTAL_LOAD_AWARE_SCHEDULING=1`
+- **Example**:
+  ```toml
+  [experimental]
+  load-aware-scheduling = true
+  ```
+
 ## Record configuration
 
 <!-- md:version 0.9.123 -->

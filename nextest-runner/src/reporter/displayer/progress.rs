@@ -13,6 +13,7 @@ use crate::{
         helpers::{Styles, print_lines_in_chunks},
     },
     run_mode::NextestRunMode,
+    runner::{HoldBack, SchedulingSnapshot},
 };
 use anstyle_progress::TermProgress;
 use indicatif::{ProgressBar, ProgressDrawTarget};
@@ -132,6 +133,7 @@ impl Default for ShowProgress {
 
 #[derive(Debug)]
 pub(super) enum RunningTestStatus {
+    Waiting,
     Running,
     Slow,
     Delay(Duration),
@@ -148,9 +150,14 @@ pub(super) struct RunningTest {
 }
 
 impl RunningTest {
+    fn is(&self, test_instance: &TestInstanceId<'_>) -> bool {
+        &self.binary_id == test_instance.binary_id && &self.test_name == test_instance.test_name
+    }
+
     fn message(&self, now: Instant, width: usize, styles: &Styles) -> String {
         let mut elapsed = (now - self.start_time).saturating_sub(self.paused_for);
         let status = match self.status {
+            RunningTestStatus::Waiting => " WAIT".style(styles.count).to_string(),
             RunningTestStatus::Running => "     ".to_owned(),
             RunningTestStatus::Slow => " SLOW".style(styles.skip).to_string(),
             RunningTestStatus::Delay(d) => {
@@ -189,6 +196,8 @@ pub(super) struct ProgressBarState {
     mode: NextestRunMode,
     stats: RunStats,
     running: usize,
+    // Some if load-aware scheduling is enabled.
+    scheduling: Option<SchedulingProgress>,
     max_progress_running: MaxProgressRunning,
     // Keep track of the maximum number of lines used. This allows to adapt the
     // size of the 'viewport' to what we are using, and not just to the maximum
@@ -242,6 +251,7 @@ impl ProgressBarState {
             mode,
             stats: RunStats::default(),
             running: 0,
+            scheduling: None,
             max_progress_running,
             max_running_displayed: 0,
             running_tests,
@@ -307,13 +317,31 @@ impl ProgressBarState {
                 msg.push_str(&running_test.message(now, width, styles));
             }
             if count < running_tests.len() {
-                let overflow_count = running_tests.len() - count;
-                swrite!(
-                    msg,
-                    "\n             ... and {} more {} running",
-                    overflow_count.style(styles.count),
-                    plural::tests_str(self.mode, overflow_count),
-                );
+                let overflow = &running_tests[count..];
+                let waiting_count = overflow
+                    .iter()
+                    .filter(|rt| matches!(rt.status, RunningTestStatus::Waiting))
+                    .count();
+                let running_count = overflow.len() - waiting_count;
+                swrite!(msg, "\n             ... and ");
+                if running_count > 0 {
+                    swrite!(
+                        msg,
+                        "{} more {} running",
+                        running_count.style(styles.count),
+                        plural::tests_str(self.mode, running_count),
+                    );
+                    if waiting_count > 0 {
+                        swrite!(msg, ", {} waiting", waiting_count.style(styles.count));
+                    }
+                } else {
+                    swrite!(
+                        msg,
+                        "{} more {} waiting",
+                        waiting_count.style(styles.count),
+                        plural::tests_str(self.mode, waiting_count),
+                    );
+                }
                 count += 1;
             }
             self.max_running_displayed = max(self.max_running_displayed, count);
@@ -323,7 +351,7 @@ impl ProgressBarState {
     }
 
     fn progress_bar_msg(&self, styles: &Styles) -> String {
-        progress_bar_msg(&self.stats, self.running, styles)
+        progress_bar_msg(&self.stats, self.running, self.scheduling.as_ref(), styles)
     }
 
     pub(super) fn update_progress_bar(&mut self, event: &TestEvent<'_>, styles: &Styles) {
@@ -346,6 +374,31 @@ impl ProgressBarState {
             TestEventKind::SetupScriptFinished { no_capture, .. } if *no_capture => {
                 self.hidden_no_capture = false;
             }
+            TestEventKind::TestWaiting {
+                test_instance,
+                running,
+                ..
+            } => {
+                self.running = *running;
+                if let Some(running_tests) = &mut self.running_tests {
+                    // A retry that waits to be admitted again has a row
+                    // already.
+                    running_tests.retain(|rt| !rt.is(test_instance));
+                    add_row(
+                        running_tests,
+                        RunningTest {
+                            binary_id: test_instance.binary_id.clone(),
+                            test_name: test_instance.test_name.to_owned(),
+                            status: RunningTestStatus::Waiting,
+                            start_time: Instant::now(),
+                            paused_for: Duration::ZERO,
+                        },
+                    );
+                }
+            }
+            TestEventKind::SchedulingUpdated { progress } => {
+                self.scheduling = Some(progress.clone());
+            }
             TestEventKind::TestStarted {
                 current_stats,
                 running,
@@ -354,6 +407,14 @@ impl ProgressBarState {
             } => {
                 self.running = *running;
                 self.stats = *current_stats;
+                // A test that waited to start has a row already.
+                if let Some(running_tests) = &mut self.running_tests
+                    && let Some(index) = running_tests.iter().position(|rt| {
+                        matches!(rt.status, RunningTestStatus::Waiting) && rt.is(test_instance)
+                    })
+                {
+                    running_tests.remove(index);
+                }
 
                 self.bar.set_prefix(progress_bar_prefix(
                     current_stats,
@@ -364,13 +425,16 @@ impl ProgressBarState {
                 self.bar.set_position(current_stats.finished_count as u64);
 
                 if let Some(running_tests) = &mut self.running_tests {
-                    running_tests.push(RunningTest {
-                        binary_id: test_instance.binary_id.clone(),
-                        test_name: test_instance.test_name.to_owned(),
-                        status: RunningTestStatus::Running,
-                        start_time: Instant::now(),
-                        paused_for: Duration::ZERO,
-                    });
+                    add_row(
+                        running_tests,
+                        RunningTest {
+                            binary_id: test_instance.binary_id.clone(),
+                            test_name: test_instance.test_name.to_owned(),
+                            status: RunningTestStatus::Running,
+                            start_time: Instant::now(),
+                            paused_for: Duration::ZERO,
+                        },
+                    );
                 }
             }
             TestEventKind::TestFinished {
@@ -398,35 +462,43 @@ impl ProgressBarState {
             } => {
                 self.remove_test(test_instance);
                 if let Some(running_tests) = &mut self.running_tests {
-                    running_tests.push(RunningTest {
-                        binary_id: test_instance.binary_id.clone(),
-                        test_name: test_instance.test_name.to_owned(),
-                        status: RunningTestStatus::Delay(*delay_before_next_attempt),
-                        start_time: Instant::now(),
-                        paused_for: Duration::ZERO,
-                    });
+                    add_row(
+                        running_tests,
+                        RunningTest {
+                            binary_id: test_instance.binary_id.clone(),
+                            test_name: test_instance.test_name.to_owned(),
+                            status: RunningTestStatus::Delay(*delay_before_next_attempt),
+                            start_time: Instant::now(),
+                            paused_for: Duration::ZERO,
+                        },
+                    );
                 }
             }
-            TestEventKind::TestRetryStarted { test_instance, .. } => {
+            TestEventKind::TestRetryStarted {
+                test_instance,
+                running,
+                ..
+            } => {
+                self.running = *running;
                 self.remove_test(test_instance);
                 if let Some(running_tests) = &mut self.running_tests {
-                    running_tests.push(RunningTest {
-                        binary_id: test_instance.binary_id.clone(),
-                        test_name: test_instance.test_name.to_owned(),
-                        status: RunningTestStatus::Retry,
-                        start_time: Instant::now(),
-                        paused_for: Duration::ZERO,
-                    });
+                    add_row(
+                        running_tests,
+                        RunningTest {
+                            binary_id: test_instance.binary_id.clone(),
+                            test_name: test_instance.test_name.to_owned(),
+                            status: RunningTestStatus::Retry,
+                            start_time: Instant::now(),
+                            paused_for: Duration::ZERO,
+                        },
+                    );
                 }
             }
             TestEventKind::TestSlow { test_instance, .. } => {
                 if let Some(running_tests) = &mut self.running_tests {
                     running_tests
                         .iter_mut()
-                        .find(|rt| {
-                            &rt.binary_id == test_instance.binary_id
-                                && &rt.test_name == test_instance.test_name
-                        })
+                        .find(|rt| rt.is(test_instance))
                         .expect("a slow test to be already running")
                         .status = RunningTestStatus::Slow;
                 }
@@ -475,6 +547,10 @@ impl ProgressBarState {
                     current_stats.cancel_reason,
                     styles,
                 ));
+                // A cancelled run starts no waiting test.
+                if let Some(running_tests) = &mut self.running_tests {
+                    running_tests.retain(|rt| !matches!(rt.status, RunningTestStatus::Waiting));
+                }
             }
             _ => {}
         }
@@ -493,10 +569,7 @@ impl ProgressBarState {
             running_tests.remove(
                 running_tests
                     .iter()
-                    .position(|e| {
-                        &e.binary_id == test_instance.binary_id
-                            && &e.test_name == test_instance.test_name
-                    })
+                    .position(|rt| rt.is(test_instance))
                     .expect("finished test to have started"),
             );
         }
@@ -525,6 +598,22 @@ impl ProgressBarState {
     }
 }
 
+/// Adds a row for a test. Rows of tests that wait to start go after the
+/// others, so that the tests that run are shown first.
+fn add_row(rows: &mut Vec<RunningTest>, row: RunningTest) {
+    let index = match row.status {
+        RunningTestStatus::Waiting => rows.len(),
+        RunningTestStatus::Running
+        | RunningTestStatus::Slow
+        | RunningTestStatus::Delay(_)
+        | RunningTestStatus::Retry => rows
+            .iter()
+            .position(|rt| matches!(rt.status, RunningTestStatus::Waiting))
+            .unwrap_or(rows.len()),
+    };
+    rows.insert(index, row);
+}
+
 pub(super) fn terminal_progress_value(event: &TestEvent<'_>) -> TermProgress {
     match &event.kind {
         TestEventKind::RunStarted { .. }
@@ -548,7 +637,10 @@ pub(super) fn terminal_progress_value(event: &TestEvent<'_>) -> TermProgress {
         | TestEventKind::InfoStarted { .. }
         | TestEventKind::InfoResponse { .. }
         | TestEventKind::InfoFinished { .. }
-        | TestEventKind::InputEnter { .. } => TermProgress::none(),
+        | TestEventKind::InputEnter { .. }
+        | TestEventKind::TestWaiting { .. }
+        | TestEventKind::SchedulingUpdated { .. }
+        | TestEventKind::SchedulingFinished { .. } => TermProgress::none(),
         TestEventKind::RunBeginCancel { current_stats, .. }
         | TestEventKind::RunBeginKill { current_stats, .. } => term_progress_errored(current_stats),
         TestEventKind::RunPaused { .. }
@@ -584,6 +676,7 @@ pub(super) fn progress_str(
     elapsed: Duration,
     current_stats: &RunStats,
     running: usize,
+    scheduling: Option<&SchedulingProgress>,
     styles: &Styles,
 ) -> String {
     // First, show the prefix.
@@ -596,7 +689,7 @@ pub(super) fn progress_str(
         DisplayBracketedHhMmSs(elapsed),
         current_stats.finished_count,
         current_stats.initial_run_count,
-        progress_bar_msg(current_stats, running, styles)
+        progress_bar_msg(current_stats, running, scheduling, styles)
     );
 
     s
@@ -738,14 +831,51 @@ fn progress_bar_prefix(
     format!("{:>12}", "Running".style(style))
 }
 
+/// Returns the message shown next to the progress bar.
 pub(super) fn progress_bar_msg(
     current_stats: &RunStats,
     running: usize,
+    scheduling: Option<&SchedulingProgress>,
     styles: &Styles,
 ) -> String {
     let mut s = format!("{} running, ", running.style(styles.count));
+    if let Some(scheduling) = scheduling {
+        swrite!(s, "{} waiting, ", scheduling.waiting.style(styles.count));
+    }
     write_summary_str(current_stats, styles, &mut s);
+    if let Some(scheduling) = scheduling {
+        write_scheduling_str(&scheduling.snapshot, styles, &mut s);
+    }
     s
+}
+
+/// Writes the run's share of the machine, and why the capacity is held back
+/// if it is.
+fn write_scheduling_str(snapshot: &SchedulingSnapshot, styles: &Styles, out: &mut String) {
+    if snapshot.suspended {
+        swrite!(out, "; scheduling {}", "suspended".style(styles.skip));
+    } else if snapshot.runs > 0 {
+        swrite!(
+            out,
+            "; share {}/{} across {} {}",
+            snapshot.share.style(styles.count),
+            snapshot.capacity.style(styles.count),
+            snapshot.runs.style(styles.count),
+            plural::runs_str(snapshot.runs),
+        );
+        if let Some(hold_back) = snapshot.hold_back {
+            swrite!(out, " [{}]", hold_back_str(hold_back).style(styles.skip));
+        }
+    }
+}
+
+/// Describes why the capacity of load-aware scheduling is held back.
+fn hold_back_str(hold_back: HoldBack) -> &'static str {
+    match hold_back {
+        HoldBack::CpuSaturated => "cpu saturated",
+        HoldBack::MemoryPressure => "memory pressure",
+        HoldBack::Other => "unknown reason",
+    }
 }
 
 #[cfg(test)]
@@ -755,6 +885,7 @@ mod tests {
         config::elements::{FlakyResult, JunitFlakyFailStatus},
         output_spec::LiveSpec,
         reporter::{TestOutputDisplay, test_helpers::global_slot_assignment},
+        runner::HoldBack,
         test_output::{ChildExecutionOutput, ChildOutput, ChildSplitOutput},
     };
     use bytes::Bytes;
@@ -904,22 +1035,22 @@ mod tests {
         let running = 10;
 
         for (name, stats) in run_stats_test_failure_examples() {
-            let s = progress_str(elapsed, &stats, running, &styles);
+            let s = progress_str(elapsed, &stats, running, None, &styles);
             insta::assert_snapshot!(format!("{name}_with_cancel_reason"), s);
 
             let mut stats = stats;
             stats.cancel_reason = None;
-            let s = progress_str(elapsed, &stats, running, &styles);
+            let s = progress_str(elapsed, &stats, running, None, &styles);
             insta::assert_snapshot!(format!("{name}_without_cancel_reason"), s);
         }
 
         for (name, stats) in run_stats_setup_script_failure_examples() {
-            let s = progress_str(elapsed, &stats, running, &styles);
+            let s = progress_str(elapsed, &stats, running, None, &styles);
             insta::assert_snapshot!(format!("{name}_with_cancel_reason"), s);
 
             let mut stats = stats;
             stats.cancel_reason = None;
-            let s = progress_str(elapsed, &stats, running, &styles);
+            let s = progress_str(elapsed, &stats, running, None, &styles);
             insta::assert_snapshot!(format!("{name}_without_cancel_reason"), s);
         }
     }
@@ -999,6 +1130,16 @@ mod tests {
                 },
             ),
             (
+                "waiting_status",
+                RunningTest {
+                    binary_id: binary_id.clone(),
+                    test_name: test_name.clone(),
+                    status: RunningTestStatus::Waiting,
+                    start_time,
+                    paused_for: Duration::ZERO,
+                },
+            ),
+            (
                 "retry_status",
                 RunningTest {
                     binary_id: binary_id.clone(),
@@ -1019,6 +1160,258 @@ mod tests {
                 },
             ),
         ]
+    }
+
+    #[test]
+    fn scheduling_progress_bar_msg_snapshots() {
+        let mut styles = Styles::default();
+        styles.colorize();
+        let stats = RunStats {
+            initial_run_count: 20,
+            finished_count: 5,
+            passed: 5,
+            ..RunStats::default()
+        };
+        let synced = SchedulingSnapshot {
+            share: 4,
+            capacity: 14,
+            runs: 3,
+            ..SchedulingSnapshot::default()
+        };
+
+        for (name, snapshot) in [
+            ("not_synced", SchedulingSnapshot::default()),
+            ("synced", synced.clone()),
+            (
+                "cpu_saturated",
+                SchedulingSnapshot {
+                    hold_back: Some(HoldBack::CpuSaturated),
+                    ..synced.clone()
+                },
+            ),
+            (
+                "suspended",
+                SchedulingSnapshot {
+                    suspended: true,
+                    ..synced.clone()
+                },
+            ),
+        ] {
+            let progress = SchedulingProgress {
+                waiting: 2,
+                snapshot,
+            };
+            let msg = progress_bar_msg(&stats, 3, Some(&progress), &styles);
+            insta::assert_snapshot!(format!("scheduling_{name}"), msg);
+        }
+    }
+
+    #[test]
+    fn update_progress_bar_tracks_waiting_tests() {
+        let styles = Styles::default();
+        let binary_id = RustBinaryId::new("test-binary");
+        let names = [TestCaseName::new("first"), TestCaseName::new("second")];
+        let [first, second] = names.each_ref().map(|test_name| TestInstanceId {
+            binary_id: &binary_id,
+            test_name,
+        });
+        // Show one row, so that the others are summarized.
+        let mut state = ProgressBarState::new(
+            NextestRunMode::Test,
+            10,
+            "=> ",
+            MaxProgressRunning::Count(1),
+        );
+        let event = |kind| TestEvent {
+            timestamp: Local::now().fixed_offset(),
+            elapsed: Duration::ZERO,
+            kind,
+        };
+        let rows = |state: &ProgressBarState| -> Vec<String> {
+            state
+                .running_tests
+                .as_ref()
+                .expect("running tests are displayed")
+                .iter()
+                .map(|rt| format!("{} {:?}", rt.test_name, rt.status))
+                .collect()
+        };
+
+        for test_instance in [first, second] {
+            state.update_progress_bar(
+                &event(TestEventKind::TestWaiting {
+                    stress_index: None,
+                    test_instance,
+                    running: 0,
+                }),
+                &styles,
+            );
+        }
+        state.update_progress_bar(
+            &event(TestEventKind::SchedulingUpdated {
+                progress: SchedulingProgress {
+                    waiting: 2,
+                    snapshot: SchedulingSnapshot::default(),
+                },
+            }),
+            &styles,
+        );
+        assert_eq!(rows(&state), ["first Waiting", "second Waiting"]);
+        insta::assert_snapshot!(
+            state.progress_bar_msg(&styles),
+            @"0 running, 2 waiting, 0 passed, 0 skipped"
+        );
+
+        state.update_progress_bar(
+            &event(TestEventKind::TestStarted {
+                stress_index: None,
+                test_instance: first,
+                slot_assignment: global_slot_assignment(0),
+                current_stats: RunStats::default(),
+                running: 1,
+                command_line: vec![],
+            }),
+            &styles,
+        );
+        assert_eq!(
+            rows(&state),
+            ["first Running", "second Waiting"],
+            "a test that starts replaces its waiting row, and is shown first"
+        );
+        state.update_message(&styles);
+        let message = state.bar.message();
+        assert!(
+            message.contains("... and 1 more test waiting"),
+            "waiting tests beyond the shown rows are not counted as running: {message:?}",
+        );
+
+        state.update_progress_bar(
+            &event(TestEventKind::RunBeginCancel {
+                setup_scripts_running: 0,
+                current_stats: RunStats {
+                    cancel_reason: Some(CancelReason::Signal),
+                    ..RunStats::default()
+                },
+                running: 1,
+            }),
+            &styles,
+        );
+        assert_eq!(
+            rows(&state),
+            ["first Running"],
+            "a cancelled run starts no waiting test"
+        );
+    }
+
+    #[test]
+    fn update_progress_bar_shows_retries_that_wait() {
+        let styles = Styles::default();
+        let binary_id = RustBinaryId::new("test-binary");
+        let test_name = TestCaseName::new("flaky");
+        let test_instance = TestInstanceId {
+            binary_id: &binary_id,
+            test_name: &test_name,
+        };
+        let mut state = ProgressBarState::new(
+            NextestRunMode::Test,
+            10,
+            "=> ",
+            MaxProgressRunning::Infinite,
+        );
+        let mut update = |kind| {
+            state.update_progress_bar(
+                &TestEvent {
+                    timestamp: Local::now().fixed_offset(),
+                    elapsed: Duration::ZERO,
+                    kind,
+                },
+                &styles,
+            );
+            let rows: Vec<String> = state
+                .running_tests
+                .as_ref()
+                .expect("running tests are displayed")
+                .iter()
+                .map(|rt| format!("{} {:?}", rt.test_name, rt.status))
+                .collect();
+            (rows, state.progress_bar_msg(&styles))
+        };
+        let scheduling_updated = |waiting| TestEventKind::SchedulingUpdated {
+            progress: SchedulingProgress {
+                waiting,
+                snapshot: SchedulingSnapshot::default(),
+            },
+        };
+
+        update(scheduling_updated(0));
+        update(TestEventKind::TestStarted {
+            stress_index: None,
+            test_instance,
+            slot_assignment: global_slot_assignment(0),
+            current_stats: RunStats::default(),
+            running: 1,
+            command_line: vec![],
+        });
+        let (rows, _) = update(TestEventKind::TestAttemptFailedWillRetry {
+            stress_index: None,
+            test_instance,
+            failure_output: TestOutputDisplay::Never,
+            run_status: ExecuteStatus {
+                retry_data: RetryData {
+                    attempt: 1,
+                    total_attempts: 2,
+                },
+                output: make_test_output(),
+                result: ExecutionResultDescription::Fail {
+                    failure: FailureDescription::ExitCode { code: 1 },
+                    leaked: false,
+                },
+                start_time: Local::now().fixed_offset(),
+                time_taken: Duration::from_secs(1),
+                is_slow: false,
+                delay_before_start: Duration::ZERO,
+                error_summary: None,
+                output_error_slice: None,
+            },
+            delay_before_next_attempt: Duration::from_secs(1),
+            running: 1,
+        });
+        assert_eq!(rows, ["flaky Delay(1s)"]);
+
+        update(TestEventKind::TestWaiting {
+            stress_index: None,
+            test_instance,
+            running: 0,
+        });
+        assert_eq!(
+            update(scheduling_updated(1)),
+            (
+                vec!["flaky Waiting".to_owned()],
+                "0 running, 1 waiting, 0 passed, 0 skipped".to_owned()
+            ),
+            "a retry that waits to be admitted again replaces its delay row, \
+             and counts as waiting",
+        );
+
+        update(TestEventKind::TestRetryStarted {
+            stress_index: None,
+            test_instance,
+            slot_assignment: global_slot_assignment(0),
+            retry_data: RetryData {
+                attempt: 2,
+                total_attempts: 2,
+            },
+            running: 1,
+            command_line: vec![],
+        });
+        assert_eq!(
+            update(scheduling_updated(0)),
+            (
+                vec!["flaky Retry".to_owned()],
+                "1 running, 0 waiting, 0 passed, 0 skipped".to_owned()
+            ),
+            "the retry runs once it is admitted",
+        );
     }
 
     fn run_stats_test_failure_examples() -> Vec<(&'static str, RunStats)> {

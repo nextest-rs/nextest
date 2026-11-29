@@ -23,15 +23,26 @@ pub struct ExperimentalConfig {
     /// disk for replay or selective rerun.
     #[serde(default)]
     pub record: bool,
+
+    /// Enables load-aware scheduling: test concurrency shared with the other
+    /// nextest runs on this machine, adapting to CPU and memory load.
+    #[serde(default)]
+    pub load_aware_scheduling: bool,
 }
 
 impl ExperimentalConfig {
     /// Converts to a set of enabled experimental features.
     pub fn to_set(self) -> BTreeSet<UserConfigExperimental> {
-        let Self { record } = self;
+        let Self {
+            record,
+            load_aware_scheduling,
+        } = self;
         let mut set = BTreeSet::new();
         if record {
             set.insert(UserConfigExperimental::Record);
+        }
+        if load_aware_scheduling {
+            set.insert(UserConfigExperimental::LoadAwareScheduling);
         }
         set
     }
@@ -47,6 +58,9 @@ impl ExperimentalConfig {
 pub enum UserConfigExperimental {
     /// Enable recording of test runs.
     Record,
+
+    /// Share test concurrency with other nextest runs on this machine.
+    LoadAwareScheduling,
 }
 
 impl UserConfigExperimental {
@@ -54,6 +68,7 @@ impl UserConfigExperimental {
     pub fn env_var(&self) -> &'static str {
         match self {
             Self::Record => "NEXTEST_EXPERIMENTAL_RECORD",
+            Self::LoadAwareScheduling => "NEXTEST_EXPERIMENTAL_LOAD_AWARE_SCHEDULING",
         }
     }
 
@@ -61,12 +76,13 @@ impl UserConfigExperimental {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Record => "record",
+            Self::LoadAwareScheduling => "load-aware-scheduling",
         }
     }
 
     /// Returns all known experimental features.
     pub fn all() -> &'static [Self] {
-        &[Self::Record]
+        &[Self::Record, Self::LoadAwareScheduling]
     }
 
     /// Returns the set of experimental features enabled via environment variables.
@@ -93,6 +109,7 @@ impl FromStr for UserConfigExperimental {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "record" => Ok(Self::Record),
+            "load-aware-scheduling" => Ok(Self::LoadAwareScheduling),
             _ => Err(UnknownUserExperimentalError {
                 feature: s.to_owned(),
             }),
@@ -130,24 +147,27 @@ mod tests {
 
     #[test]
     fn test_from_str() {
-        assert_eq!(
-            "record".parse::<UserConfigExperimental>().unwrap(),
-            UserConfigExperimental::Record
-        );
-
         assert!("unknown".parse::<UserConfigExperimental>().is_err());
     }
 
     #[test]
-    fn test_display() {
-        assert_eq!(UserConfigExperimental::Record.to_string(), "record");
-    }
-
-    #[test]
-    fn test_env_var() {
-        assert_eq!(
-            UserConfigExperimental::Record.env_var(),
-            "NEXTEST_EXPERIMENTAL_RECORD"
-        );
+    fn test_all_features_round_trip() {
+        for &feature in UserConfigExperimental::all() {
+            let name = feature.name();
+            assert_eq!(
+                name.parse::<UserConfigExperimental>(),
+                Ok(feature),
+                "{name} parses back to itself"
+            );
+            assert_eq!(feature.to_string(), name, "{name} displays as its name");
+            assert_eq!(
+                feature.env_var(),
+                format!(
+                    "NEXTEST_EXPERIMENTAL_{}",
+                    name.to_ascii_uppercase().replace('-', "_")
+                ),
+                "{name} has an environment variable derived from its name"
+            );
+        }
     }
 }

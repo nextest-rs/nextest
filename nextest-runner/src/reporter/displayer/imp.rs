@@ -163,6 +163,9 @@ impl DisplayReporterBuilder {
                 final_outputs: DebugIgnore(Vec::new()),
                 run_id_unique_prefix: None,
                 redactor: self.redactor,
+                scheduling: None,
+                scheduling_summary: None,
+                warned_incompatible: false,
             },
             output,
         }
@@ -559,6 +562,12 @@ struct DisplayReporterImpl<'a> {
     // Used for highlighting the run ID in RunStarted output.
     run_id_unique_prefix: Option<ShortestRunIdPrefix>,
     redactor: Redactor,
+    // The latest state of load-aware scheduling, if it is enabled.
+    scheduling: Option<SchedulingProgress>,
+    // Written after the run summary.
+    scheduling_summary: Option<SchedulingSummary>,
+    // Whether the user was warned about runs of incompatible versions.
+    warned_incompatible: bool,
 }
 
 impl<'a> DisplayReporterImpl<'a> {
@@ -1157,6 +1166,20 @@ impl<'a> DisplayReporterImpl<'a> {
                 }
                 writeln!(writer)?;
             }
+            TestEventKind::TestWaiting { .. } => {
+                // Waiting tests are shown in the progress bar and in info
+                // responses only.
+            }
+            TestEventKind::SchedulingUpdated { progress } => {
+                if !self.warned_incompatible && progress.snapshot.incompatible {
+                    self.write_incompatible_warning(writer)?;
+                    self.warned_incompatible = true;
+                }
+                self.scheduling = Some(progress.clone());
+            }
+            TestEventKind::SchedulingFinished { summary } => {
+                self.scheduling_summary = Some(summary.clone());
+            }
             TestEventKind::InfoStarted { total, run_stats } => {
                 let info_style = if run_stats.has_failures() {
                     self.styles.fail
@@ -1168,6 +1191,10 @@ impl<'a> DisplayReporterImpl<'a> {
 
                 write!(writer, "{hbar}\n{}: ", "info".style(info_style))?;
 
+                let waiting = self
+                    .scheduling
+                    .as_ref()
+                    .map_or(0, |scheduling| scheduling.waiting);
                 // TODO: display setup_scripts_running as well
                 writeln!(
                     writer,
@@ -1177,7 +1204,12 @@ impl<'a> DisplayReporterImpl<'a> {
                     // races with unit tasks exiting) the numbers don't exactly
                     // match up. It's also not dishonest -- there really are
                     // these many units currently running.
-                    progress_bar_msg(run_stats, *total, &self.styles),
+                    progress_bar_msg(
+                        run_stats,
+                        total.saturating_sub(waiting),
+                        self.scheduling.as_ref(),
+                        &self.styles
+                    ),
                     event.elapsed.as_secs_f64(),
                 )?;
             }
@@ -1213,7 +1245,13 @@ impl<'a> DisplayReporterImpl<'a> {
                 writeln!(
                     writer,
                     "{}",
-                    progress_str(event.elapsed, current_stats, *running, &self.styles)
+                    progress_str(
+                        event.elapsed,
+                        current_stats,
+                        *running,
+                        self.scheduling.as_ref(),
+                        &self.styles
+                    )
                 )?;
             }
             TestEventKind::StressSubRunFinished {
@@ -1490,6 +1528,10 @@ impl<'a> DisplayReporterImpl<'a> {
                             plural::tests_str(self.mode, remaining),
                         )?;
                     }
+                }
+
+                if let Some(summary) = &self.scheduling_summary {
+                    self.write_scheduling_summary(summary, writer)?;
                 }
 
                 // Print out warnings at the end, if any.
@@ -2131,6 +2173,15 @@ impl<'a> DisplayReporterImpl<'a> {
                 }
                 writeln!(writer)?;
             }
+            UnitState::Waiting { waiting_duration } => {
+                writeln!(
+                    writer,
+                    "{status_str}: {attempt_str}{} {} to start for {:.3?}s",
+                    DisplayUnitKind::new(self.mode, kind),
+                    "waiting".style(self.styles.count),
+                    waiting_duration.as_secs_f64(),
+                )?;
+            }
             UnitState::DelayBeforeNextAttempt {
                 previous_result,
                 previous_slow,
@@ -2160,6 +2211,68 @@ impl<'a> DisplayReporterImpl<'a> {
         }
 
         Ok(())
+    }
+
+    fn write_incompatible_warning(&self, writer: &mut dyn WriteStr) -> io::Result<()> {
+        writeln!(
+            writer,
+            "{}: load-aware scheduling does not coordinate with runs of an \
+             incompatible nextest version",
+            "warning".style(self.styles.skip),
+        )
+    }
+
+    fn write_scheduling_summary(
+        &self,
+        summary: &SchedulingSummary,
+        writer: &mut dyn WriteStr,
+    ) -> io::Result<()> {
+        // Unless tests waited or other runs shared the machine, the run went
+        // as it would have without load-aware scheduling.
+        if summary.waited == 0 && summary.max_runs <= 1 && !summary.saw_incompatible {
+            return Ok(());
+        }
+
+        // The waits overlap, so their total is not a duration of the run, and
+        // isn't shown in the bracket that other summary lines use for one.
+        write!(
+            writer,
+            "{:>12} {} {} waited",
+            "Scheduling".style(self.styles.skip),
+            summary.waited.style(self.styles.count),
+            plural::tests_str(self.mode, summary.waited),
+        )?;
+        if summary.waited > 0 {
+            write!(
+                writer,
+                " {:.3?}s in total (longest {:.3?}s)",
+                summary.total_wait.as_secs_f64(),
+                summary.longest_wait.as_secs_f64(),
+            )?;
+        }
+        if let Some(capacity) = &summary.capacity {
+            write!(
+                writer,
+                "; capacity {}",
+                capacity.start().style(self.styles.count)
+            )?;
+            if capacity.start() != capacity.end() {
+                write!(writer, "-{}", capacity.end().style(self.styles.count))?;
+            }
+            write!(
+                writer,
+                " test threads; up to {} {}",
+                summary.max_runs.style(self.styles.count),
+                plural::runs_str(summary.max_runs),
+            )?;
+        }
+        if summary.saw_incompatible {
+            write!(
+                writer,
+                "; not shared with runs of an incompatible nextest version"
+            )?;
+        }
+        writeln!(writer)
     }
 
     fn write_terminating_state(
@@ -2746,10 +2859,11 @@ mod tests {
             },
             test_helpers::global_slot_assignment,
         },
+        runner::{HoldBack, SchedulingSnapshot},
         test_output::{ChildExecutionOutput, ChildOutput, ChildSplitOutput},
     };
     use bytes::Bytes;
-    use chrono::Local;
+    use chrono::{DateTime, Local};
     use nextest_metadata::{RustBinaryId, TestCaseName};
     use quick_junit::ReportUuid;
     use smol_str::SmolStr;
@@ -4211,6 +4325,125 @@ mod tests {
         );
 
         insta::assert_snapshot!("info_response_output", out,);
+    }
+
+    #[test]
+    fn scheduling_info_and_summary() {
+        let binary_id = RustBinaryId::new("my-binary-id");
+        let test_name1 = TestCaseName::new("test1");
+        let test_name2 = TestCaseName::new("test2");
+        let timestamp = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap();
+        let snapshot = SchedulingSnapshot {
+            share: 4,
+            capacity: 14,
+            hold_back: Some(HoldBack::CpuSaturated),
+            runs: 3,
+            incompatible: true,
+            ..SchedulingSnapshot::default()
+        };
+        let run_stats = RunStats {
+            initial_run_count: 10,
+            finished_count: 4,
+            passed: 4,
+            ..RunStats::default()
+        };
+        let mut out = String::new();
+
+        with_reporter(
+            |mut reporter| {
+                let mut write = |kind| {
+                    reporter
+                        .write_event(&TestEvent {
+                            timestamp,
+                            elapsed: Duration::ZERO,
+                            kind,
+                        })
+                        .unwrap();
+                };
+
+                // The warning about incompatible runs is shown only once.
+                for waiting in [1, 2] {
+                    write(TestEventKind::SchedulingUpdated {
+                        progress: SchedulingProgress {
+                            waiting,
+                            snapshot: snapshot.clone(),
+                        },
+                    });
+                }
+                write(TestEventKind::InputEnter {
+                    current_stats: run_stats,
+                    running: 3,
+                });
+
+                write(TestEventKind::InfoStarted {
+                    total: 3,
+                    run_stats,
+                });
+                for (index, test_name, attempt) in [(0, &test_name1, 1), (1, &test_name2, 2)] {
+                    write(TestEventKind::InfoResponse {
+                        index,
+                        total: 3,
+                        response: InfoResponse::Test(TestInfoResponse {
+                            stress_index: None,
+                            test_instance: TestInstanceId {
+                                binary_id: &binary_id,
+                                test_name,
+                            },
+                            retry_data: RetryData {
+                                attempt,
+                                total_attempts: 3,
+                            },
+                            state: UnitState::Waiting {
+                                waiting_duration: Duration::from_millis(1500),
+                            },
+                            // There is no output for a test that waits to
+                            // start, and it isn't shown.
+                            output: make_split_output(None, "", ""),
+                        }),
+                    });
+                }
+                write(TestEventKind::InfoFinished { missing: 1 });
+
+                for summary in [
+                    SchedulingSummary {
+                        waited: 7,
+                        total_wait: Duration::from_millis(12345),
+                        longest_wait: Duration::from_millis(2100),
+                        capacity: Some(4..=14),
+                        max_runs: 3,
+                        saw_incompatible: true,
+                    },
+                    SchedulingSummary {
+                        capacity: Some(14..=14),
+                        max_runs: 2,
+                        ..SchedulingSummary::default()
+                    },
+                    // Nothing waited, and the run did not share the machine,
+                    // so there is no scheduling line.
+                    SchedulingSummary {
+                        capacity: Some(14..=14),
+                        max_runs: 1,
+                        ..SchedulingSummary::default()
+                    },
+                ] {
+                    write(TestEventKind::SchedulingFinished { summary });
+                    write(TestEventKind::RunFinished {
+                        run_id: ReportUuid::nil(),
+                        start_time: timestamp,
+                        elapsed: Duration::from_secs(2),
+                        run_stats: RunFinishedStats::Single(run_stats),
+                        // The scheduling line follows the lines about tests.
+                        outstanding_not_seen: Some(TestsNotSeen {
+                            not_seen: Vec::new(),
+                            total_not_seen: 1,
+                        }),
+                    });
+                }
+            },
+            &mut out,
+        );
+
+        insta::assert_snapshot!("scheduling_info_and_summary", out);
     }
 
     #[test]

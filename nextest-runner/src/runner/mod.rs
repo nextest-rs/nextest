@@ -14,6 +14,7 @@ mod dispatcher;
 mod executor;
 mod imp;
 mod internal_events;
+mod load_aware_scheduling;
 mod script_helpers;
 
 #[cfg(unix)]
@@ -28,4 +29,8 @@ use dispatcher::*;
 use executor::*;
 pub use imp::*;
 use internal_events::*;
+pub(crate) use load_aware_scheduling::HoldBack;
+pub use load_aware_scheduling::{
+    LoadAwareSchedulingConfig, NEXTEST_LOAD_AWARE_SCHEDULING_DIR_ENV, SchedulingSnapshot,
+};
 use script_helpers::*;

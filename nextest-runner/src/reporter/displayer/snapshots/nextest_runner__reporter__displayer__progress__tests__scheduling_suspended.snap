@@ -1,0 +1,5 @@
+---
+source: nextest-runner/src/reporter/displayer/progress.rs
+expression: msg
+---
+[1m3[0m running, [1m2[0m waiting, [1m5[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m; scheduling [33;1msuspended[0m

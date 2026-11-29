@@ -1,0 +1,5 @@
+---
+source: nextest-runner/src/reporter/displayer/progress.rs
+expression: msg
+---
+[1m3[0m running, [1m2[0m waiting, [1m5[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m; share [1m4[0m/[1m14[0m across [1m3[0m runs [[33;1mcpu saturated[0m]

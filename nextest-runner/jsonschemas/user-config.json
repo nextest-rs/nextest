@@ -364,6 +364,11 @@
       "description": "Toggles for user-level experimental, non-stable features.\n\nConfigured in the `[experimental]` table of the user config file. Unknown\nkeys here produce a warning rather than an error so that older nextest\nbinaries can load configs written for newer ones.",
       "type": "object",
       "properties": {
+        "load-aware-scheduling": {
+          "description": "Enables load-aware scheduling: test concurrency shared with the other\nnextest runs on this machine, adapting to CPU and memory load.",
+          "type": "boolean",
+          "default": false
+        },
         "record": {
           "description": "Enables the record-replay-rerun feature: stores test run results on\ndisk for replay or selective rerun.",
           "type": "boolean",

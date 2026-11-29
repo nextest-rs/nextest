@@ -8,6 +8,7 @@ use crate::{
     cargo_config::TargetTriple,
     platform::{BuildPlatforms, HostPlatform, PlatformLibdir},
     reuse_build::PathMapper,
+    test_filter::BinaryMismatchReason,
 };
 use guppy::{
     CargoMetadata, PackageId,
@@ -49,6 +50,34 @@ pub(super) fn make_test_artifact(binary_id: &str) -> RustTestArtifact<'static> {
         kind: RustTestBinaryKind::LIB,
         non_test_binaries: BTreeSet::new(),
         build_platform: BuildPlatform::Target,
+    }
+}
+
+/// Creates a test suite with the given binary ID and sensible defaults, for
+/// tests outside this module that need test instances.
+pub(crate) fn make_test_suite(binary_id: &str) -> RustTestSuite<'static> {
+    let RustTestArtifact {
+        binary_path,
+        cwd,
+        package,
+        binary_name,
+        binary_id,
+        kind,
+        non_test_binaries,
+        build_platform,
+    } = make_test_artifact(binary_id);
+    RustTestSuite {
+        binary_id,
+        binary_path,
+        package,
+        binary_name,
+        kind,
+        non_test_binaries,
+        cwd,
+        build_platform,
+        status: RustTestSuiteStatus::Skipped {
+            reason: BinaryMismatchReason::Expression,
+        },
     }
 }
 

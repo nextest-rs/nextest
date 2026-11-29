@@ -44,8 +44,8 @@ use nextest_runner::{
     },
     run_mode::NextestRunMode,
     runner::{
-        DebuggerCommand, Interceptor, StressCondition, StressCount, TestRunnerBuilder,
-        TracerCommand, VersionEnvVars, configure_handle_inheritance,
+        DebuggerCommand, Interceptor, LoadAwareSchedulingConfig, StressCondition, StressCount,
+        TestRunnerBuilder, TracerCommand, VersionEnvVars, configure_handle_inheritance,
     },
     signal::SignalHandlerKind,
     test_filter::TestFilter,
@@ -1143,6 +1143,11 @@ impl App {
         // Set expected outstanding tests for rerun tracking.
         if let Some(expected) = expected_outstanding {
             runner_builder.set_expected_outstanding(expected);
+        }
+
+        if resolved_user_config.is_experimental_enabled(UserConfigExperimental::LoadAwareScheduling)
+        {
+            runner_builder.set_load_aware_scheduling(LoadAwareSchedulingConfig::for_current_user());
         }
 
         // Save cli_args for recording before moving them to the runner.

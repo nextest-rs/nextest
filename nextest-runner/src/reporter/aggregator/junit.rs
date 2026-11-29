@@ -126,6 +126,9 @@ impl<'cfg> MetadataJunit<'cfg> {
             | TestEventKind::InfoResponse { .. }
             | TestEventKind::InfoFinished { .. } => {}
             TestEventKind::InputEnter { .. } => {}
+            TestEventKind::TestWaiting { .. }
+            | TestEventKind::SchedulingUpdated { .. }
+            | TestEventKind::SchedulingFinished { .. } => {}
             TestEventKind::TestStarted { .. } => {}
             TestEventKind::TestSlow { .. } => {}
             TestEventKind::TestAttemptFailedWillRetry { .. }
