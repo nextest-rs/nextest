@@ -1940,4 +1940,383 @@ mod tests {
             );
         }
     }
+
+    /// Regression tests for termination of a stopped child.
+    ///
+    /// A background process that touches the terminal is stopped by `SIGTTOU` or
+    /// `SIGTTIN`. `SIGTSTP` and `SIGSTOP` leave the process in that same stopped
+    /// state. A catchable signal stays pending until the process is continued, so
+    /// the grace period used to elapse and only `SIGKILL` would land.
+    ///
+    /// The cases below spawn this test binary again. `sh` is not used: non-interactive
+    /// shells ignore the terminal stop signals, and an orphaned process group (a new
+    /// session) has those signals discarded by the kernel. `process_group(0)` keeps
+    /// the child in this process's session, which is what nextest does for a test.
+    ///
+    /// See <https://github.com/nextest-rs/nextest/issues/945>.
+    #[cfg(unix)]
+    mod stopped_child {
+        use super::{
+            ChildAccumulator, ChildFds, ChildPid, InternalTerminateReason, ShutdownRequest,
+            leak_test_config, leak_test_context,
+        };
+        use crate::{
+            runner::TerminateChildResult,
+            signal::{ShutdownEvent, ShutdownSignalEvent},
+        };
+        use std::{
+            fs::{self, OpenOptions},
+            io::Write,
+            os::{fd::IntoRawFd, unix::process::CommandExt},
+            process::Stdio,
+            sync::atomic::{AtomicI32, Ordering},
+            time::{Duration, Instant},
+        };
+        use tokio::{io::AsyncReadExt, process::Child, sync::mpsc::unbounded_channel};
+
+        static MARKER_FD: AtomicI32 = AtomicI32::new(-1);
+
+        extern "C" fn on_catchable_signal(_: libc::c_int) {
+            let fd = MARKER_FD.load(Ordering::SeqCst);
+            if fd >= 0 {
+                // `write` and `_exit` are async-signal-safe. The marker is how the
+                // parent tells a delivered signal apart from `SIGKILL`.
+                unsafe {
+                    let _ = libc::write(fd, b"TERMED".as_ptr().cast(), 6);
+                    libc::_exit(0);
+                }
+            }
+        }
+
+        /// Entry point for the re-executed test process. A normal run of this test
+        /// returns immediately so it passes on its own.
+        #[test]
+        fn stopped_child_signal_helper() {
+            let Ok(signal_name) = std::env::var("NEXTEST_STOPPED_CHILD_SIGNAL") else {
+                return;
+            };
+            let marker_path = std::env::var("NEXTEST_STOPPED_CHILD_MARKER")
+                .expect("marker path is set when the signal name is set");
+            let mut marker = OpenOptions::new()
+                .write(true)
+                .open(&marker_path)
+                .expect("open marker");
+            marker.write_all(b"READY").expect("write READY");
+            drop(marker);
+
+            let fd = OpenOptions::new()
+                .append(true)
+                .open(&marker_path)
+                .expect("reopen marker")
+                .into_raw_fd();
+            MARKER_FD.store(fd, Ordering::SeqCst);
+            unsafe {
+                // The test harness may run this function on a worker thread. Unblock
+                // the signals here so this thread can take the handler, and install
+                // it with `sigaction` rather than `signal`.
+                let mut set = std::mem::zeroed::<libc::sigset_t>();
+                libc::sigemptyset(&mut set);
+                libc::sigaddset(&mut set, libc::SIGTERM);
+                libc::sigaddset(&mut set, libc::SIGINT);
+                libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+
+                let mut action = std::mem::zeroed::<libc::sigaction>();
+                action.sa_sigaction = on_catchable_signal as *const () as libc::sighandler_t;
+                libc::sigemptyset(&mut action.sa_mask);
+                for signal in [libc::SIGTERM, libc::SIGINT] {
+                    if libc::sigaction(signal, &action, std::ptr::null_mut()) != 0 {
+                        let _ = libc::write(fd, b"SIGERR".as_ptr().cast(), 6);
+                    }
+                }
+            }
+
+            let Some(signal) = stop_signal(&signal_name) else {
+                // Still running: block until the terminating signal's handler exits.
+                loop {
+                    std::thread::sleep(Duration::from_secs(30));
+                }
+            };
+            unsafe {
+                // `SIGSTOP` cannot be caught or ignored. The others may have been
+                // inherited as `SIG_IGN` (nextest itself ignores the terminal stop
+                // signals while reading input), which would make `raise` a no-op.
+                if signal != libc::SIGSTOP {
+                    libc::signal(signal, libc::SIG_DFL);
+                }
+                libc::raise(signal);
+                // `raise` returns once the process is continued. A pending SIGTERM
+                // may be delivered to another thread of the test harness; give that
+                // handler time to `_exit` before recording that we kept running.
+                std::thread::sleep(Duration::from_millis(200));
+                let _ = libc::write(fd, b"CONTINUED".as_ptr().cast(), 9);
+                libc::_exit(42);
+            }
+        }
+
+        fn stop_signal(name: &str) -> Option<libc::c_int> {
+            match name {
+                "NONE" => None,
+                "TTOU" => Some(libc::SIGTTOU),
+                "TTIN" => Some(libc::SIGTTIN),
+                "TSTP" => Some(libc::SIGTSTP),
+                "STOP" => Some(libc::SIGSTOP),
+                other => panic!("unknown stop signal {other}"),
+            }
+        }
+
+        fn helper_test_name() -> String {
+            let module_path = module_path!();
+            let (_, rest) = module_path
+                .split_once("::")
+                .expect("module path includes the crate name");
+            format!("{rest}::stopped_child_signal_helper")
+        }
+
+        /// Kills the child's process group if a case fails while it is still stopped.
+        struct KillGroup(Option<i32>);
+
+        impl Drop for KillGroup {
+            fn drop(&mut self) {
+                if let Some(pid) = self.0.take() {
+                    unsafe {
+                        libc::kill(-pid, libc::SIGKILL);
+                    }
+                }
+            }
+        }
+
+        async fn wait_until_stopped(pid: u32) -> Result<(), String> {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let mut status: libc::c_int = 0;
+                let rc = unsafe {
+                    libc::waitpid(
+                        pid as libc::pid_t,
+                        &mut status,
+                        libc::WNOHANG | libc::WUNTRACED,
+                    )
+                };
+                if rc == pid as libc::pid_t {
+                    if libc::WIFSTOPPED(status) {
+                        return Ok(());
+                    }
+                    return Err(format!(
+                        "child changed state before stopping (status {status})"
+                    ));
+                }
+                if rc == -1 {
+                    let err = std::io::Error::last_os_error();
+                    if err.kind() != std::io::ErrorKind::Interrupted {
+                        return Err(format!("waitpid: {err}"));
+                    }
+                }
+                if Instant::now() >= deadline {
+                    return Err("timed out waiting for the child to stop".to_owned());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+
+        fn marker_contains(path: &std::path::Path, needle: &[u8]) -> bool {
+            let Ok(bytes) = fs::read(path) else {
+                return false;
+            };
+            bytes.windows(needle.len()).any(|window| window == needle)
+        }
+
+        async fn stderr_text(child: &mut Child) -> String {
+            let Some(stderr) = child.stderr.as_mut() else {
+                return String::new();
+            };
+            let mut buf = Vec::new();
+            let _ = tokio::time::timeout(Duration::from_millis(200), stderr.read_to_end(&mut buf))
+                .await;
+            String::from_utf8_lossy(&buf).into_owned()
+        }
+
+        #[derive(Clone, Copy)]
+        enum Term {
+            /// `slow-timeout`: `SIGTERM`, then `SIGKILL` after the grace period.
+            Timeout,
+            /// First Ctrl-C: `SIGINT`, then `SIGKILL` after the grace period.
+            Interrupt,
+            /// `SIGKILL` immediately.
+            Kill,
+        }
+
+        impl Term {
+            fn reason(self) -> InternalTerminateReason {
+                match self {
+                    Self::Timeout => InternalTerminateReason::Timeout,
+                    Self::Interrupt => InternalTerminateReason::Signal(ShutdownRequest::Once(
+                        ShutdownEvent::Signal(ShutdownSignalEvent::Interrupt),
+                    )),
+                    Self::Kill => InternalTerminateReason::Timeout,
+                }
+            }
+
+            fn grace(self) -> Duration {
+                match self {
+                    Self::Kill => Duration::ZERO,
+                    Self::Timeout | Self::Interrupt => Duration::from_secs(3),
+                }
+            }
+
+            fn handler_runs(self) -> bool {
+                !matches!(self, Self::Kill)
+            }
+        }
+
+        async fn run_case(signal_name: &str, term: Term, process_group: bool) {
+            let marker_path = std::env::temp_dir().join(format!(
+                "nextest-stopped-{}-{}-{}-{}",
+                std::process::id(),
+                signal_name,
+                process_group,
+                match term {
+                    Term::Timeout => "term",
+                    Term::Interrupt => "int",
+                    Term::Kill => "kill",
+                }
+            ));
+            fs::File::create(&marker_path).expect("create marker");
+            let _remove = RemoveFile(&marker_path);
+
+            let mut command =
+                std::process::Command::new(std::env::current_exe().expect("current exe"));
+            command
+                .arg("--exact")
+                .arg(helper_test_name())
+                .env("NEXTEST_STOPPED_CHILD_SIGNAL", signal_name)
+                .env("NEXTEST_STOPPED_CHILD_MARKER", &marker_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                // Same session as this process, new process group. A new session
+                // would orphan the group, and the kernel would then discard
+                // SIGTTOU, SIGTTIN, and SIGTSTP instead of stopping the child.
+                .process_group(0);
+            let mut child = tokio::process::Command::from(command)
+                .kill_on_drop(true)
+                .spawn()
+                .expect("spawn helper");
+            let pid = child.id().expect("helper pid");
+            let mut kill_group = KillGroup(Some(pid as i32));
+
+            let ready_deadline = Instant::now() + Duration::from_secs(15);
+            while !marker_contains(&marker_path, b"READY") {
+                if Instant::now() >= ready_deadline {
+                    let stderr = stderr_text(&mut child).await;
+                    panic!(
+                        "{signal_name}: helper never wrote READY (test name {})\nstderr:\n{stderr}",
+                        helper_test_name()
+                    );
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            if signal_name != "NONE"
+                && let Err(error) = wait_until_stopped(pid).await
+            {
+                let stderr = stderr_text(&mut child).await;
+                panic!("{signal_name}: {error}\nstderr:\n{stderr}");
+            }
+
+            let config = leak_test_config();
+            let cx = leak_test_context(&config);
+            let mut stopwatch = crate::time::stopwatch();
+            let (req_tx, mut req_rx) = unbounded_channel();
+            let mut child_acc = ChildAccumulator::new(ChildFds::new_split(None, None));
+            let target = if process_group {
+                ChildPid::ProcessGroup(pid)
+            } else {
+                ChildPid::Process(pid)
+            };
+            let started = Instant::now();
+            let result = super::super::super::os::terminate_child(
+                &cx,
+                &mut child,
+                &mut child_acc,
+                target,
+                term.reason(),
+                &mut stopwatch,
+                &mut req_rx,
+                None,
+                term.grace(),
+            )
+            .await;
+            drop(req_tx);
+            let elapsed = started.elapsed();
+
+            if matches!(term, Term::Kill) {
+                assert!(
+                    matches!(result, TerminateChildResult::Killed),
+                    "{signal_name}: SIGKILL should report Killed, got {result:?}"
+                );
+                let waited = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+                assert!(
+                    waited.is_ok(),
+                    "{signal_name}: SIGKILL did not finish a stopped child within 2s"
+                );
+            } else {
+                assert!(
+                    matches!(result, TerminateChildResult::Exited),
+                    "{signal_name}: terminating signal should be delivered, but the child was \
+                 {result:?} after {elapsed:?} (grace {:?}). A stopped child ignores SIGTERM and \
+                 SIGINT until it is continued.",
+                    term.grace(),
+                );
+                assert!(
+                    elapsed < Duration::from_secs(1),
+                    "{signal_name}: signal delivery took {elapsed:?}, which means the grace period \
+                 was waited out"
+                );
+            }
+
+            let marker = fs::read(&marker_path).unwrap_or_default();
+            let termed = marker
+                .windows(b"TERMED".len())
+                .any(|window| window == b"TERMED");
+            let continued = marker
+                .windows(b"CONTINUED".len())
+                .any(|window| window == b"CONTINUED");
+            assert_eq!(
+                termed,
+                term.handler_runs(),
+                "{signal_name}: marker {marker:?}, handler ran = {termed}, expected {}",
+                term.handler_runs()
+            );
+            assert!(
+                !continued,
+                "{signal_name}: child resumed and kept running instead of handling the signal"
+            );
+            kill_group.0.take();
+        }
+
+        struct RemoveFile<'a>(&'a std::path::Path);
+
+        impl Drop for RemoveFile<'_> {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(self.0);
+            }
+        }
+
+        #[tokio::test]
+        async fn terminate_child_delivers_catchable_signals_to_stopped_processes() {
+            // The reported hang: a test stopped by SIGTTOU, then a slow-timeout
+            // SIGTERM. Both process-group and single-process kills are used in
+            // production (tests, and debuggers).
+            for process_group in [true, false] {
+                run_case("TTOU", Term::Timeout, process_group).await;
+            }
+            run_case("TTIN", Term::Timeout, true).await;
+            run_case("TSTP", Term::Timeout, true).await;
+            run_case("STOP", Term::Timeout, true).await;
+            // First Ctrl-C.
+            run_case("TTOU", Term::Interrupt, true).await;
+            // A running child must still die from SIGTERM. SIGCONT is a no-op then.
+            run_case("NONE", Term::Timeout, true).await;
+            // SIGKILL already terminates a stopped process, and must not run handlers.
+            run_case("TTOU", Term::Kill, true).await;
+        }
+    }
 }

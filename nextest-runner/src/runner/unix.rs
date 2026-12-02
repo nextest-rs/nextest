@@ -103,6 +103,28 @@ pub(super) async fn terminate_child<'a>(
 
     unsafe { libc::kill(child_pid.for_kill(), term_signal.signal()) };
 
+    // A stopped process does not run a catchable signal. The signal stays
+    // pending, and the process stays stopped, until it is continued or
+    // killed. A test stops itself this way when it touches the terminal from
+    // a background process group: the default action of SIGTTOU and SIGTTIN
+    // is to stop, as it is for SIGTSTP and SIGSTOP. A timeout or the first
+    // Ctrl-C would then sit out the grace period, and only the follow-up
+    // SIGKILL would land, so the test would never get to handle the signal.
+    //
+    // Send SIGCONT after the terminating signal. The process is still stopped
+    // between the two calls, so the terminating signal is already pending and
+    // is delivered as the process resumes, before it executes the instruction
+    // that might stop it again. SIGCONT is ignored when the process is not
+    // stopped.
+    // SIGKILL does not need this: it terminates a stopped process directly.
+    //
+    // See https://github.com/nextest-rs/nextest/issues/945.
+    if term_signal != UnitTerminateSignal::Kill {
+        unsafe {
+            libc::kill(child_pid.for_kill(), SIGCONT);
+        }
+    }
+
     if term_signal == UnitTerminateSignal::Kill {
         // SIGKILL guarantees the process group is dead.
         return TerminateChildResult::Killed;
