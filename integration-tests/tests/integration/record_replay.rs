@@ -80,6 +80,11 @@ static BRACKETED_DURATION_REGEX: LazyLock<Regex> =
 static CARGO_BUILD_TIME_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"target\(s\) in \d+\.\d+s").unwrap());
 
+/// Regex for matching "profile [optimized] target(s)", "profile [unoptimized +
+/// partial debuginfo] target(s)", etc.
+static CARGO_PROFILE_DESCRIPTION_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"profile \[[^\]]*\] target\(s\)").unwrap());
+
 /// User config content that enables recording.
 ///
 /// The `record` experimental feature must be enabled AND `[record] enabled = true`
@@ -290,6 +295,8 @@ fn redact_dynamic_fields(output: &str, temp_root: &Utf8Path) -> String {
         )
     });
 
+    let output =
+        CARGO_PROFILE_DESCRIPTION_REGEX.replace_all(&output, "profile [PROFILE_DESC] target(s)");
     let output = CARGO_BUILD_TIME_REGEX.replace_all(&output, "target(s) in [ELAPSED]");
 
     output.to_string()
@@ -316,8 +323,43 @@ fn test_redact_dynamic_fields_filters_manifest_warnings() {
 
     assert_eq!(
         redact_dynamic_fields(&output, temp_dir.path()),
-        "info: rerun: inheriting build scope from original run: (default scope)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in [ELAPSED]"
+        "info: rerun: inheriting build scope from original run: (default scope)\n    Finished `test` profile [PROFILE_DESC] target(s) in [ELAPSED]"
     );
+}
+
+#[test]
+fn test_redact_dynamic_fields_cargo_profile_description() {
+    let temp_dir = camino_tempfile::Builder::new()
+        .prefix("nextest-record-redact-")
+        .tempdir()
+        .expect("created temp dir for redaction test");
+
+    let cases = [
+        (
+            "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s",
+            "    Finished `test` profile [PROFILE_DESC] target(s) in [ELAPSED]",
+        ),
+        (
+            "    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 0.08s",
+            "    Finished `test` profile [PROFILE_DESC] target(s) in [ELAPSED]",
+        ),
+        (
+            "    Finished `test` profile [unoptimized] target(s) in 0.08s",
+            "    Finished `test` profile [PROFILE_DESC] target(s) in [ELAPSED]",
+        ),
+        (
+            "    Finished `release` profile [optimized] target(s) in 12.34s",
+            "    Finished `release` profile [PROFILE_DESC] target(s) in [ELAPSED]",
+        ),
+    ];
+
+    for (input, expected) in cases {
+        assert_eq!(
+            redact_dynamic_fields(input, temp_dir.path()),
+            expected,
+            "redacting {input:?}"
+        );
+    }
 }
 
 /// Full record-replay cycle.
