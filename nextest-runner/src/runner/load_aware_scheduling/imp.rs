@@ -10,9 +10,13 @@ use super::{
     policy::HoldBack,
     signals::{self, TestProcess, TestProcesses},
 };
-use crate::errors::{DisplayErrorChain, LoadAwareSchedulingDirError};
+use crate::{
+    errors::{DisplayErrorChain, LoadAwareSchedulingDirError},
+    helpers::plural,
+};
 use camino::Utf8PathBuf;
 use etcetera::{BaseStrategy, HomeDirError, choose_base_strategy};
+use rand::{RngExt, distr::OpenClosed01};
 use std::{
     env,
     error::Error,
@@ -47,9 +51,26 @@ const _: () = assert!(2 * IDLE_SYNC.as_millis() <= HEARTBEAT_EXPIRY_MS as u128);
 /// between one test finishing and the next one starting into no sync at all.
 const CHANGE_SYNC: Duration = Duration::from_millis(100);
 
-/// After this long without a successful sync, the run stops waiting for the
-/// ledger, so that a ledger held by a suspended process cannot hold up every
-/// other run. It resumes with the next successful sync.
+/// After a sync found the ledger locked by another run, the first retry is
+/// this soon. The lock is held for a fraction of a millisecond, unless its
+/// holder is descheduled.
+const BUSY_RETRY_MIN: Duration = Duration::from_millis(50);
+
+/// Retries of a sync that keeps finding the ledger locked back off up to this
+/// interval, which leaves room for at least two retries before the run's entry
+/// in the ledger expires.
+const BUSY_RETRY_MAX: Duration = IDLE_SYNC;
+
+const _: () = assert!(2 * BUSY_RETRY_MAX.as_millis() <= HEARTBEAT_EXPIRY_MS as u128);
+
+/// After this long without a successful sync because the ledger was locked,
+/// the run warns, once until it syncs again. By then, its entry has expired, so
+/// the other runs no longer count its tests.
+const BUSY_WARN_AFTER: Duration = Duration::from_millis(HEARTBEAT_EXPIRY_MS);
+
+/// After this long without a successful sync because the ledger could not be
+/// used (as opposed to being locked by another run), the run stops waiting
+/// for the ledger. It resumes with the next successful sync.
 ///
 /// Only the wait for the lock is bounded, though. The actor decides this after
 /// each attempt, so a file system that does not answer (such as a hard-mounted
@@ -289,11 +310,21 @@ struct Actor {
     changed_at: Option<Instant>,
     /// After a failed sync, when to try again.
     retry_at: Option<Instant>,
+    /// The number of syncs in a row that found the ledger locked.
+    busy_syncs: u32,
     /// When the last successful sync happened.
     last_success: Instant,
-    /// Whether the run was warned that load-aware scheduling is suspended, so
-    /// that a lasting failure is warned about once.
-    warned: bool,
+    /// Since when the ledger could not be used, for a reason other than
+    /// another run holding its lock.
+    unusable_since: Option<Instant>,
+    /// Whether the run was warned that it could not sync for a while because
+    /// the ledger was locked, so that this is warned about once until it
+    /// syncs again.
+    warned_busy: bool,
+    /// Whether the run was warned that load-aware scheduling is suspended
+    /// because the ledger could not be used, so that this is warned about once
+    /// until it syncs again.
+    warned_unusable: bool,
     /// When the directory was last looked at for ledgers of other format
     /// versions, and whether one was in use.
     scanned: Option<(Instant, bool)>,
@@ -320,8 +351,11 @@ impl Actor {
             last_reported: None,
             changed_at: None,
             retry_at: None,
+            busy_syncs: 0,
             last_success: Instant::now(),
-            warned: false,
+            unusable_since: None,
+            warned_busy: false,
+            warned_unusable: false,
             scanned: None,
         }
     }
@@ -450,8 +484,11 @@ impl Actor {
                 self.last_reported = Some((report, now));
                 self.changed_at = None;
                 self.retry_at = None;
+                self.busy_syncs = 0;
                 self.last_success = now;
-                self.warned = false;
+                self.unusable_since = None;
+                self.warned_busy = false;
+                self.warned_unusable = false;
                 self.scan(now);
                 self.publish(report, &out);
             }
@@ -462,23 +499,60 @@ impl Actor {
                 );
                 self.gate.set_open(true);
                 self.disabled = true;
-                self.publish_suspended();
+                self.publish_suspended(true);
+            }
+            Err(error @ LedgerError::LockTimeout { .. }) => {
+                // Other runs use the ledger, and the one that holds the lock
+                // is slow to release it, most likely because the machine is
+                // saturated. Starting more tests would make that worse, so the
+                // run keeps the share of its last successful sync (or, before
+                // the first one, starts a test at a time), and retries with
+                // backoff. The ledger could be opened, so this also ends a
+                // suspension because it could not be used.
+                self.busy_syncs = self.busy_syncs.saturating_add(1);
+                self.unusable_since = None;
+                if self.gate.is_open() {
+                    self.gate.set_open(false);
+                    self.publish_suspended(false);
+                }
+                let unsynced = now.duration_since(self.last_success);
+                if unsynced >= BUSY_WARN_AFTER && !self.warned_busy {
+                    let share = self.gate.share();
+                    warn!(
+                        "load-aware scheduling has not synced for {:.1}s, and \
+                         another run holds the lock on the ledger: this run keeps \
+                         its share of {share} {} until it syncs again: {}",
+                        unsynced.as_secs_f64(),
+                        plural::test_threads_str(share),
+                        DisplayErrorChain::new(&error)
+                    );
+                    self.warned_busy = true;
+                } else {
+                    debug!(
+                        "failed to sync with the load-aware scheduling ledger: {}",
+                        DisplayErrorChain::new(&error)
+                    );
+                }
+                let jitter: f64 = rand::rng().sample(OpenClosed01);
+                self.retry_at = Some(now + busy_retry_delay(self.busy_syncs, jitter));
             }
             Err(error) => {
-                // Possibly transient (a busy lock, an I/O hiccup): keep the
-                // current share for now, but stop depending on the ledger if
-                // it stays unusable.
-                if now.duration_since(self.last_success) >= FAIL_OPEN_AFTER {
-                    if !self.warned {
+                // Possibly transient (an I/O hiccup): keep the current share
+                // for now, but stop depending on the ledger if it stays
+                // unusable.
+                self.busy_syncs = 0;
+                let unusable_since = *self.unusable_since.get_or_insert(now);
+                if now.duration_since(unusable_since) >= FAIL_OPEN_AFTER {
+                    if !self.warned_unusable {
                         warn!(
                             "load-aware scheduling is suspended until the ledger \
                              is usable again: {}",
                             DisplayErrorChain::new(&error)
                         );
-                        self.warned = true;
+                        self.warned_unusable = true;
                     }
                     self.gate.set_open(true);
-                    self.publish_suspended();
+                    self.publish_suspended(true);
                 } else {
                     debug!(
                         "failed to sync with the load-aware scheduling ledger: {}",
@@ -505,9 +579,10 @@ impl Actor {
         self.scanned = Some((now, self.ledger.incompatible(now_ms())));
     }
 
-    fn publish_suspended(&self) {
-        self.publisher
-            .send_if_modified(|current| !mem::replace(&mut current.suspended, true));
+    fn publish_suspended(&self, suspended: bool) {
+        self.publisher.send_if_modified(|current| {
+            mem::replace(&mut current.suspended, suspended) != suspended
+        });
     }
 
     fn publish(&self, report: Report, out: &SyncOutput) {
@@ -559,6 +634,22 @@ fn log_synced(snapshot: &SchedulingSnapshot, report: Report, waiting: usize, out
 
 fn now_ms() -> u64 {
     unix_ms(SystemTime::now())
+}
+
+/// The delay before the next attempt of a sync that found the ledger locked
+/// `busy_syncs` times in a row, given a `jitter` in (0, 1].
+///
+/// The delay doubles from [`BUSY_RETRY_MIN`] up to [`BUSY_RETRY_MAX`], and the
+/// jitter picks a point in its upper half, so that runs that found the lock
+/// held at the same time do not all retry at the same time.
+fn busy_retry_delay(busy_syncs: u32, jitter: f64) -> Duration {
+    let base = 1u32
+        .checked_shl(busy_syncs.saturating_sub(1))
+        .map_or(BUSY_RETRY_MAX, |factor| {
+            BUSY_RETRY_MIN.saturating_mul(factor)
+        })
+        .min(BUSY_RETRY_MAX);
+    base.mul_f64(0.5 + 0.5 * jitter.clamp(0.0, 1.0))
 }
 
 #[cfg(test)]
@@ -800,6 +891,137 @@ mod tests {
         assert!(!harness.actor.gate.is_open(), "back once the ledger works");
         assert!(!harness.snapshot.borrow().suspended);
         assert_eq!(harness.actor.gate.share(), 4);
+    }
+
+    #[test]
+    fn a_busy_ledger_keeps_the_share_and_backs_off() {
+        let mut harness = Harness::new(6, 1);
+        let t0 = harness.actor.last_success;
+        harness.actor.sync(t0);
+        assert_eq!(harness.actor.gate.share(), 4, "half of 8 cores");
+        let running: Vec<_> = (0..4)
+            .map(|_| harness.admit(1, false).try_recv().expect("fits"))
+            .collect();
+        let mut waiting = harness.admit(1, false);
+        harness.snapshot.borrow_and_update();
+
+        let holder = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(harness.ledger_path())
+            .unwrap();
+        holder.lock().unwrap();
+        let mut now = t0;
+        for (busy_syncs, at) in [
+            (1, CONTENDED_SYNC),
+            (2, BUSY_WARN_AFTER),
+            (3, FAIL_OPEN_AFTER * 4),
+        ] {
+            now = t0 + at;
+            harness.actor.sync(now);
+            let case = format!("after {busy_syncs} busy syncs");
+            assert!(!harness.actor.gate.is_open(), "{case}: the gate stays shut");
+            assert_eq!(harness.actor.gate.share(), 4, "{case}: the share is kept");
+            assert!(waiting.try_recv().is_err(), "{case}: the test still waits");
+            assert!(
+                !harness.snapshot.has_changed().unwrap(),
+                "{case}: nothing new is published"
+            );
+            assert_eq!(harness.actor.busy_syncs, busy_syncs, "{case}");
+            assert_eq!(
+                harness.actor.warned_busy,
+                at >= BUSY_WARN_AFTER,
+                "{case}: warned once the run's entry expired"
+            );
+            let retry_in = harness.actor.next_sync(now).unwrap() - now;
+            let full = busy_retry_delay(busy_syncs, 1.0);
+            assert!(
+                retry_in > full / 2 && retry_in <= full,
+                "{case}: retried in {retry_in:?}, within the upper half of {full:?}"
+            );
+        }
+
+        drop(holder);
+        harness.actor.sync(now + BUSY_RETRY_MAX);
+        assert_eq!(harness.actor.busy_syncs, 0, "synced again");
+        assert!(
+            !harness.actor.warned_busy,
+            "a later episode is warned about again"
+        );
+        assert!(!harness.snapshot.borrow().suspended);
+        drop((running, waiting));
+    }
+
+    #[test]
+    fn a_busy_ledger_is_not_an_unusable_one() {
+        let mut harness = Harness::new(6, 1);
+        let t0 = harness.actor.last_success;
+        harness.actor.sync(t0);
+        assert_eq!(harness.actor.gate.share(), 4, "half of 8 cores");
+        let path = harness.ledger_path();
+        // A directory where the ledger file should be.
+        let make_unusable = || {
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+        };
+        // The ledger file, locked by another run.
+        let lock = || {
+            fs::remove_dir(&path).unwrap();
+            let holder = fs::File::create(&path).unwrap();
+            holder.lock().unwrap();
+            holder
+        };
+
+        make_unusable();
+        let t1 = t0 + Duration::from_secs(1);
+        harness.actor.sync(t1);
+        assert!(
+            !harness.actor.gate.is_open(),
+            "a brief failure keeps the share"
+        );
+        harness.actor.sync(t1 + FAIL_OPEN_AFTER);
+        assert!(
+            harness.actor.gate.is_open(),
+            "a lasting failure opens the gate"
+        );
+        assert!(harness.snapshot.borrow().suspended);
+
+        let holder = lock();
+        let t2 = t1 + FAIL_OPEN_AFTER + CONTENDED_SYNC;
+        harness.actor.sync(t2);
+        assert!(
+            !harness.actor.gate.is_open(),
+            "the ledger is usable again, if busy: the gate shuts"
+        );
+        assert_eq!(
+            harness.actor.gate.share(),
+            4,
+            "at the share of the last sync"
+        );
+        assert!(!harness.snapshot.borrow().suspended, "and says so");
+
+        drop(holder);
+        make_unusable();
+        harness.actor.sync(t2 + BUSY_RETRY_MAX);
+        assert!(
+            !harness.actor.gate.is_open(),
+            "the time the ledger was busy does not count toward failing open"
+        );
+    }
+
+    #[test]
+    fn busy_retries_back_off_with_jitter() {
+        let cases = [
+            ("the first retry", 1, 1.0, BUSY_RETRY_MIN),
+            ("the least jitter", 1, f64::MIN_POSITIVE, BUSY_RETRY_MIN / 2),
+            ("the second retry", 2, 1.0, BUSY_RETRY_MIN * 2),
+            ("some jitter", 3, 0.5, BUSY_RETRY_MIN * 3),
+            ("the cap", 6, 1.0, BUSY_RETRY_MAX),
+            ("many retries", u32::MAX, 1.0, BUSY_RETRY_MAX),
+        ];
+        for (case, busy_syncs, jitter, expected) in cases {
+            assert_eq!(busy_retry_delay(busy_syncs, jitter), expected, "{case}");
+        }
     }
 
     #[test]

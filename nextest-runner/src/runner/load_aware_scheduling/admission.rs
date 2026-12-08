@@ -176,6 +176,16 @@ impl Gate {
             .min(test_threads.max(self.held))
     }
 
+    /// The run's share of the machine, in test threads.
+    pub(super) fn share(&self) -> u32 {
+        self.share
+    }
+
+    /// Whether tests are admitted freely, because the ledger is unusable.
+    pub(super) fn is_open(&self) -> bool {
+        self.open
+    }
+
     /// Sets the run's share of the machine, in test threads.
     pub(super) fn set_share(&mut self, share: u32) {
         self.share = share;
@@ -245,16 +255,6 @@ impl Gate {
 
 #[cfg(test)]
 impl Gate {
-    /// The run's share of the machine, in test threads.
-    pub(super) fn share(&self) -> u32 {
-        self.share
-    }
-
-    /// Whether tests are admitted freely.
-    pub(super) fn is_open(&self) -> bool {
-        self.open
-    }
-
     /// Asks for admission, and returns where the guard arrives.
     pub(super) fn admit_for_test(
         &mut self,
