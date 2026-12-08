@@ -20,7 +20,7 @@ use super::{Counters, wait::Observation};
 use std::{
     collections::HashMap,
     mem,
-    os::windows::io::{FromRawHandle, OwnedHandle},
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     slice,
     sync::OnceLock,
     thread,
@@ -29,13 +29,13 @@ use tracing::debug;
 use windows_sys::{
     Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation},
     Win32::{
-        Foundation::{FILETIME, STATUS_INFO_LENGTH_MISMATCH},
+        Foundation::{FILETIME, STATUS_INFO_LENGTH_MISMATCH, WAIT_OBJECT_0},
         System::{
             SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
             Threading::{
                 ALL_PROCESSOR_GROUPS, GetActiveProcessorCount, GetCurrentProcess,
                 GetProcessAffinityMask, GetSystemTimes, OpenProcess,
-                PROCESS_QUERY_LIMITED_INFORMATION,
+                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
             },
             WindowsProgramming::{SYSTEM_PROCESS_INFORMATION, SYSTEM_THREAD_INFORMATION},
         },
@@ -132,27 +132,36 @@ pub(super) fn read(at_ms: u64) -> Option<Counters> {
 }
 
 /// A test process: its process ID, and a handle to it, which keeps the ID from
-/// being reused while the process is tracked.
+/// being reused while the process is tracked, and tells whether it exited.
 #[derive(Debug)]
 pub(super) struct Process {
     pid: u32,
-    _handle: OwnedHandle,
+    handle: OwnedHandle,
 }
 
 impl Process {
     pub(super) fn open(pid: u32) -> Option<Self> {
         // SAFETY: OpenProcess has no preconditions, and returns null if it
         // fails.
-        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                0,
+                pid,
+            )
+        };
         if handle.is_null() {
             return None;
         }
         // SAFETY: the handle was just opened, and nothing else owns it.
         let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
-        Some(Self {
-            pid,
-            _handle: handle,
-        })
+        Some(Self { pid, handle })
+    }
+
+    /// Whether the process exited.
+    fn has_exited(&self) -> bool {
+        // SAFETY: the handle is open, and has the SYNCHRONIZE access right.
+        unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_OBJECT_0 }
     }
 }
 
@@ -208,8 +217,17 @@ impl Observer {
     }
 
     /// The threads of the process that are ready and running, as of the last
-    /// snapshot. A process that exited has no threads, and is not observed.
+    /// snapshot. A process that exited is not observed.
+    ///
+    /// A process that exited can still be in the snapshot with a thread that
+    /// is running: the process is signaled as exited while its last thread is
+    /// still on its way out of the kernel, so a snapshot taken right after a
+    /// wait for the process can list that thread as running. So whether the
+    /// process exited is checked through its handle, after the snapshot.
     pub(super) fn observe(&self, process: &Process) -> Option<Observation> {
+        if process.has_exited() {
+            return None;
+        }
         let &(ready, running) = self.threads.get(&process.pid)?;
         Some(Observation::Threads { ready, running })
     }
