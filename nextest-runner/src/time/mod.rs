@@ -1,7 +1,7 @@
 // Copyright (c) The nextest Contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-#![cfg_attr(not(unix), expect(dead_code))]
+#![cfg_attr(all(not(unix), not(test)), expect(dead_code))]
 
 mod local_time;
 mod pausable_sleep;
