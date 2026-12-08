@@ -16,6 +16,7 @@
 
 use super::{
     policy::{Claim, HoldBack, TotalDemand, fair_shares, next_capacity},
+    priority::RaisedPriority,
     signals::{Counters, CpuWait, Interval, MemoryPressure, Reading, Sample},
 };
 use crate::helpers::file_lock::{FileLockError, FileLockKind, acquire_lock_with_retry};
@@ -28,7 +29,7 @@ use std::{
     collections::BTreeMap,
     fs::{DirBuilder, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 use thiserror::Error;
 use tracing::{debug, warn};
@@ -296,6 +297,10 @@ impl Ledger {
             path: self.path.clone(),
             error,
         };
+        // Every other run waits for this one while it holds the lock (see the
+        // priority module). Declared first, so that it is dropped last, after
+        // the file.
+        let _priority = RaisedPriority::raise();
 
         // Reopen the file every time: if someone deletes it, a handle kept
         // open would lock a file nobody else can see.
@@ -324,6 +329,7 @@ impl Ledger {
         // Other runs then lock a new file, and a write to this one would be
         // lost: it has no link any more.
         self.check_file(&file)?;
+        let locked_at = Instant::now();
 
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).map_err(io_error)?;
@@ -338,7 +344,19 @@ impl Ledger {
         file.seek(SeekFrom::Start(0)).map_err(io_error)?;
         file.write_all(&bytes).map_err(io_error)?;
         file.set_len(bytes.len() as u64).map_err(io_error)?;
-        // Dropping the file releases the lock.
+        // Release the lock before closing the file, so that whatever closing
+        // involves (such as a file system filter that scans a modified file)
+        // happens outside the lock. If this fails, closing the file releases
+        // the lock.
+        _ = file.unlock();
+        let held = locked_at.elapsed();
+        if held >= LOCK_TIMEOUT {
+            debug!(
+                "held the load-aware scheduling ledger lock for {:.1} ms, \
+                 longer than other runs wait for it",
+                held.as_secs_f64() * 1000.0
+            );
+        }
         Ok(ret)
     }
 
@@ -723,12 +741,18 @@ impl LedgerState {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    use super::super::priority::test_helpers::{current_thread_priority, set_priority_class};
     use super::*;
     use camino_tempfile::Utf8TempDir;
     use serde_json::json;
     #[cfg(unix)]
-    use std::{ffi::CString, sync::mpsc, thread};
-    use std::{fs, time::Instant};
+    use std::{ffi::CString, sync::mpsc};
+    use std::{fs, thread, time::Instant};
+    #[cfg(windows)]
+    use windows_sys::Win32::System::Threading::{
+        IDLE_PRIORITY_CLASS, THREAD_PRIORITY_TIME_CRITICAL,
+    };
 
     /// The input of a run whose tests each take one thread.
     fn input(key: &str, held: u32, wanted: u32) -> SyncInput<'_> {
@@ -1435,5 +1459,58 @@ mod tests {
         assert!(start.elapsed() >= LOCK_TIMEOUT);
         drop(holder);
         ledger.leave("a").unwrap();
+    }
+
+    #[test]
+    fn contending_runs_all_sync() {
+        // Each handle has a lock of its own, so threads with a handle each
+        // contend for the lock the way runs in separate processes do.
+        const RUNS: usize = 8;
+        const SYNCS: usize = 25;
+        let dir = Utf8TempDir::new().unwrap();
+        // Far beyond what the syncs take, so that a lock that is never
+        // released fails the test instead of hanging it.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let runs: Vec<_> = (0..RUNS)
+            .map(|i| {
+                let ledger = Ledger::open(dir.path()).unwrap();
+                thread::spawn(move || {
+                    let key = format!("run-{i}");
+                    for _ in 0..SYNCS {
+                        // A fixed clock, so that no entry expires.
+                        while let Err(error) =
+                            ledger.sync(input(&key, 1, 1), || 10_000, || Sample::Unsupported)
+                        {
+                            assert!(
+                                matches!(error, LedgerError::LockTimeout { .. }),
+                                "{key}: {error}"
+                            );
+                            assert!(Instant::now() < deadline, "{key}: the lock stays held");
+                        }
+                    }
+                })
+            })
+            .collect();
+        for run in runs {
+            run.join().expect("the run synced");
+        }
+        let out = Ledger::open(dir.path())
+            .unwrap()
+            .sync(input("probe", 0, 0), || 10_000, || Sample::Unsupported)
+            .unwrap();
+        assert_eq!(out.runs, RUNS + 1, "no write lost another run's entry");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_lock_is_held_at_a_raised_priority() {
+        let dir = Utf8TempDir::new().unwrap();
+        let ledger = Ledger::open(dir.path()).unwrap();
+        // Raised only in a low priority class.
+        set_priority_class(IDLE_PRIORITY_CLASS);
+        let before = current_thread_priority();
+        let during = ledger.with_locked(|_| current_thread_priority()).unwrap();
+        assert_eq!(during, THREAD_PRIORITY_TIME_CRITICAL);
+        assert_eq!(current_thread_priority(), before, "restored afterwards");
     }
 }

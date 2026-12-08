@@ -20,11 +20,14 @@
 //!   each run's share of it.
 //! * [`signals`] reads the machine's CPU and memory load, and how long a run's
 //!   tests wait for a CPU.
+//! * [`priority`] keeps the thread that holds the ledger lock from being
+//!   descheduled for long.
 
 mod admission;
 mod imp;
 mod ledger;
 mod policy;
+mod priority;
 mod signals;
 
 pub(crate) use admission::AdmissionGuard;
