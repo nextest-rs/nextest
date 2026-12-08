@@ -57,7 +57,7 @@ The progress bar shows how many tests are waiting, and the run's share of the ca
         WAIT [ 00:00:01] my-crate tests::heavy_test
 ```
 
-Tests that wait are listed as `WAIT`, next to the running tests. If the capacity is held back from what the runs want, the reason follows the share: `[cpu saturated]` or `[memory pressure]`. If the run cannot use the [ledger](#scope) for a while, it starts tests without waiting until it can again, and shows `scheduling suspended`.
+Tests that wait are listed as `WAIT`, next to the running tests. If the capacity is held back from what the runs want, the reason follows the share: `[cpu saturated]` or `[memory pressure]`. If the run cannot use the [ledger](#scope) for a while (for example, because it cannot be written), it starts tests without waiting until it can again, and shows `scheduling suspended`. While another run holds the ledger's lock, the run keeps its share instead, and if that lasts longer than 3 seconds, it warns once.
 
 Querying test status (for example, by [pressing `t`](../reporting.md#live-output)) also shows the share, and how long each waiting test has waited:
 
