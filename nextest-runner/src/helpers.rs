@@ -155,6 +155,15 @@ pub mod plural {
         if count == 1 { "run" } else { "runs" }
     }
 
+    /// Returns "test thread" if `count` is 1, otherwise "test threads".
+    pub fn test_threads_str(count: u32) -> &'static str {
+        if count == 1 {
+            "test thread"
+        } else {
+            "test threads"
+        }
+    }
+
     /// Returns "orphan" if `count` is 1, otherwise "orphans".
     pub fn orphans_str(count: usize) -> &'static str {
         if count == 1 { "orphan" } else { "orphans" }
