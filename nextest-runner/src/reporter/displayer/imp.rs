@@ -2262,7 +2262,8 @@ impl<'a> DisplayReporterImpl<'a> {
             }
             write!(
                 writer,
-                " test threads; up to {} {}",
+                " {}; up to {} {}",
+                plural::test_threads_str(*capacity.end()),
                 summary.max_runs.style(self.styles.count),
                 plural::runs_str(summary.max_runs),
             )?;
@@ -4443,7 +4444,7 @@ mod tests {
                         saw_incompatible: true,
                     },
                     SchedulingSummary {
-                        capacity: Some(14..=14),
+                        capacity: Some(1..=1),
                         max_runs: 2,
                         ..SchedulingSummary::default()
                     },

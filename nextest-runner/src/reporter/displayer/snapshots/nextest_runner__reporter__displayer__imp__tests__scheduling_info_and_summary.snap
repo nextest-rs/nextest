@@ -27,7 +27,7 @@ warning: 6/10 tests were not run
      Summary [   2.000s] 4/10 tests run: 4 passed, 0 skipped
         Note 1 outstanding test not seen during this rerun:
              ... and 1 more test
-  Scheduling 0 tests waited; capacity 14 test threads; up to 2 runs
+  Scheduling 0 tests waited; capacity 1 test thread; up to 2 runs
 warning: 6/10 tests were not run
 ────────────
      Summary [   2.000s] 4/10 tests run: 4 passed, 0 skipped
