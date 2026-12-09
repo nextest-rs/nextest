@@ -93,12 +93,20 @@ fn concurrent_runs_share_the_ledger() {
         ]);
         cli
     };
-    let ledger_dir_is_empty = || {
-        dir.path()
-            .read_dir_utf8()
-            .expect("read the ledger directory")
-            .next()
-            .is_none()
+    // The files of the runs in the ledger.
+    let run_files = || -> Vec<String> {
+        match dir.path().join("runs-v1").read_dir_utf8() {
+            Ok(entries) => entries
+                .map(|entry| {
+                    entry
+                        .expect("read a directory entry")
+                        .file_name()
+                        .to_owned()
+                })
+                .filter(|name| name.ends_with(".json"))
+                .collect(),
+            Err(_) => Vec::new(),
+        }
     };
 
     let (first, second) = thread::scope(|scope| {
@@ -108,7 +116,7 @@ fn concurrent_runs_share_the_ledger() {
         let first = scope.spawn(move || cli.output());
 
         let deadline = Instant::now() + Duration::from_secs(60);
-        while ledger_dir_is_empty() {
+        while run_files().is_empty() {
             assert!(Instant::now() < deadline, "the first run joins the ledger");
             thread::sleep(Duration::from_millis(50));
         }
@@ -124,25 +132,15 @@ fn concurrent_runs_share_the_ledger() {
         "the second run shares the machine with the first\n{second}"
     );
 
-    // Every run leaves the ledger when it ends. Leaving is best effort: the
-    // second run may not get the lock while the first syncs, and its entry
-    // then expires on its own. The first run, which ends last, has the ledger
-    // to itself.
-    let ledger = dir
-        .path()
-        .read_dir_utf8()
-        .expect("read the ledger directory")
-        .next()
-        .expect("the ledger exists")
-        .expect("read a directory entry");
-    let ledger: serde_json::Value =
-        serde_json::from_slice(&fs::read(ledger.path()).expect("read the ledger"))
-            .expect("the ledger is valid JSON");
-    let runs = ledger["runs"].as_object().expect("the ledger has runs");
-    assert!(
-        !runs.contains_key(&run_id(&first)),
-        "the first run left the ledger: {runs:?}"
-    );
+    // Every run removes its file from the ledger when it ends.
+    let files = run_files();
+    for output in [&first, &second] {
+        let file = format!("{}.json", run_id(output));
+        assert!(
+            !files.contains(&file),
+            "the run left the ledger: {files:?}\n{output}"
+        );
+    }
 }
 
 /// Returns the ID of the run that produced `output`.
@@ -276,7 +274,7 @@ fn waiting_counts_toward_neither_timeouts_nor_duration() {
 }
 
 #[test]
-fn unusable_ledger_directory_warns_once() {
+fn unusable_ledger_directory_fails_the_run() {
     let env_info = set_env_vars_for_test();
     let temp = Utf8TempDir::new().expect("created a temporary directory");
     let project = TempProject::new(&env_info).expect("created the project");
@@ -289,22 +287,16 @@ fn unusable_ledger_directory_warns_once() {
         .output();
 
     assert!(
-        output.exit_status.success(),
-        "the run proceeds without load-aware scheduling\n{output}"
+        !output.exit_status.success(),
+        "the run fails rather than run tests unthrottled\n{output}"
     );
     let stderr = output.stderr_as_str();
-    assert_eq!(
-        stderr.matches("load-aware scheduling").count(),
-        1,
-        "the run warns once\n{output}"
-    );
     assert!(
-        !stderr.contains("Scheduling "),
-        "the run has no scheduling summary\n{output}"
+        stderr.contains("failed to set up load-aware scheduling")
+            && stderr.contains(dir.as_str())
+            && stderr.contains(UserConfigExperimental::LoadAwareScheduling.env_var()),
+        "the error names the directory, and how to run without load-aware \
+         scheduling\n{output}"
     );
-    assert!(
-        stderr
-            .contains("warning: load-aware scheduling is disabled for this run: failed to access"),
-        "the run warns that it cannot use the directory\n{output}"
-    );
+    assert!(!stderr.contains("Starting"), "no test started\n{output}");
 }

@@ -1,13 +1,18 @@
 // Copyright (c) The nextest Contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The ledger: a small file, shared by every participating nextest run on the
-//! machine, that records each run's demand and the machine-wide capacity.
+//! The ledger: a directory, shared by every participating nextest run on the
+//! machine, that holds one small file per run. A run's file records the run's
+//! demand, and the machine-wide capacity as the run last saw it.
 //!
-//! Every access locks the file, reads it, applies one [`sync`](Ledger::sync),
-//! and writes it back. The file needs no cleanup: runs whose heartbeat expired
-//! are dropped, an unreadable file is read as empty, and a capacity that went
-//! stale is reinitialized. For why, see [_Load-aware
+//! Each run writes only its own file, by writing a temporary file and renaming
+//! it over the old one, and reads the files of the others. Nothing is locked,
+//! so no run ever waits for another. A sync reads every run's file, applies
+//! one [`sync`](LedgerState::sync) to what it read, and writes the run's own
+//! file. The ledger needs no cleanup: runs whose heartbeat expired are not
+//! counted, and their files are removed after a while, a file that cannot be
+//! read is skipped, and a capacity that went stale is reinitialized. For why,
+//! see [_Load-aware
 //! scheduling_](https://nexte.st/docs/design/architecture/load-aware-scheduling/#the-ledger).
 //!
 //! Changes to the format must follow the rules in [_Compatibility_].
@@ -16,78 +21,68 @@
 
 use super::{
     policy::{Claim, HoldBack, TotalDemand, fair_shares, next_capacity},
-    priority::RaisedPriority,
     signals::{Counters, CpuWait, Interval, MemoryPressure, Reading, Sample},
 };
-use crate::helpers::file_lock::{FileLockError, FileLockKind, acquire_lock_with_retry};
+use crate::errors::LoadAwareSchedulingError;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::{
     collections::BTreeMap,
-    fs::{DirBuilder, File, OpenOptions},
-    io::{self, Read, Seek, SeekFrom, Write},
-    time::{Duration, Instant, SystemTime},
+    fs::{self, DirBuilder, OpenOptions},
+    io::{self, Read, Write},
+    mem,
+    time::SystemTime,
 };
-use thiserror::Error;
-use tracing::{debug, warn};
+use tracing::debug;
 
-/// The major version of the ledger format, which is part of the file name.
-/// See the module documentation for when to bump it.
+/// The major version of the ledger format, which is part of the name of the
+/// ledger directory. See the module documentation for when to bump it.
 pub(super) const LEDGER_MAJOR_VERSION: u32 = 1;
 
-/// The minor version of the ledger format, which is recorded in the file. See
-/// the module documentation for when to bump it.
-pub(super) const LEDGER_MINOR_VERSION: u32 = 0;
-
-/// The file name of the ledger of format version `major`.
-pub(super) fn ledger_file_name(major: u32) -> String {
-    format!("ledger-v{major}.json")
+/// The name of the directory of the ledger of format version `major`.
+pub(super) fn ledger_dir_name(major: u32) -> String {
+    format!("runs-v{major}")
 }
 
-/// The major format version of a ledger file name, if it is one.
-fn ledger_major_version(file_name: &str) -> Option<u32> {
-    file_name
-        .strip_prefix("ledger-v")?
-        .strip_suffix(".json")?
-        .parse()
-        .ok()
+/// The major format version of a ledger directory name, if it is one.
+fn ledger_major_version(dir_name: &str) -> Option<u32> {
+    dir_name.strip_prefix("runs-v")?.parse().ok()
 }
 
-/// A run whose entry has not been updated for this long is no longer counted.
+/// The extension of a run's file.
+const RUN_FILE_EXTENSION: &str = "json";
+
+/// The extension of the temporary file that a run's file is written to first.
+const TEMP_FILE_EXTENSION: &str = "tmp";
+
+/// A run whose file has not been updated for this long is no longer counted.
 pub(super) const HEARTBEAT_EXPIRY_MS: u64 = 3_000;
 
+/// A file in the ledger that has not been modified for this long is removed,
+/// by any run: it belongs to a run that is gone, or was left behind by a
+/// writer that was killed. This is well beyond the heartbeat expiry, so that
+/// a run that was suspended for a while does not lose its file needlessly (and
+/// if it does, it writes it again with its next sync).
+const REMOVE_AFTER_MS: u64 = 10 * HEARTBEAT_EXPIRY_MS;
+
 /// A ledger of another major version that was modified within this long is in
-/// use. Every sync rewrites the ledger, so its modification time is a
-/// heartbeat of the most recent run.
+/// use. Every sync renames a file into the ledger, so the newest modification
+/// time of its files is a heartbeat of its most recent run.
 const ACTIVE_LEDGER_MS: u64 = 2 * HEARTBEAT_EXPIRY_MS;
 
-/// The minimum interval between two updates of the capacity, by any run.
+/// The minimum interval between two updates of the capacity.
 pub(super) const CONTROL_INTERVAL_MS: u64 = 250;
 
-/// A capacity that nobody has updated for this long is re-initialized.
+/// The leader syncs once per control interval, timed by a monotonic clock,
+/// while the age of the capacity is measured on the wall clock, in whole
+/// milliseconds. So an update is due this much early, so that the leader does
+/// not skip every other interval.
+const CONTROL_SLACK_MS: u64 = 25;
+
+/// A capacity that nobody has updated for this long is reinitialized.
 pub(super) const CAPACITY_STALE_MS: u64 = 5_000;
-
-/// How long to wait for the ledger lock before giving up. A sync that gives up
-/// is retried later, so that the run never waits long on it.
-const LOCK_TIMEOUT: Duration = Duration::from_millis(20);
-
-/// The interval between attempts to take the ledger lock.
-const LOCK_RETRY: Duration = Duration::from_millis(2);
-
-/// The fields of the ledger file that this version of nextest knows.
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-struct LedgerState {
-    /// The newest minor format version that wrote the file.
-    #[serde(default)]
-    minor: u32,
-    capacity: Option<CapacityState>,
-    #[serde(default)]
-    runs: BTreeMap<String, RunEntry>,
-}
 
 /// The machine-wide capacity and the sample it was last computed from.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -102,7 +97,12 @@ struct CapacityState {
     counters: Option<Counters>,
     /// Why the last reading held the capacity back, if it did.
     hold_back: Option<HoldBack>,
-    /// The most logical CPUs that a run which updated the capacity may use.
+    /// How many times the capacity was updated since it was initialized. The
+    /// newest capacity is the one with the most updates, not the most recent
+    /// `updated_ms`: after the wall clock went back, an update is stamped
+    /// earlier than the one before it.
+    generation: u64,
+    /// The most logical CPUs that any of the runs may use, as of the update.
     /// Runs can differ in this (through CPU affinity or quotas), and the
     /// capacity must not depend on which run updates it.
     cores: u32,
@@ -111,7 +111,7 @@ struct CapacityState {
 impl CapacityState {
     /// Where the remainder of the division of the capacity starts. It moves
     /// on once a second, as the capacity is updated, so that no run is
-    /// systematically favored. It comes from the ledger, so that runs that
+    /// systematically favored. It comes from the capacity, so that runs that
     /// sync on either side of a second divide the same ledger the same way.
     fn rotation(&self) -> u64 {
         self.updated_ms / 1000
@@ -134,10 +134,31 @@ struct RunEntry {
     /// When the run last synced, in milliseconds since the Unix epoch.
     heartbeat_ms: u64,
     /// How long the run's tests waited for a CPU between its last two syncs,
-    /// or `None` if none ran. This is written even if it is `None`, so that
-    /// the value from an earlier sync does not survive the merge into the
-    /// entry.
+    /// or `None` if none ran.
     cpu_wait: Option<CpuWait>,
+    /// The number of logical CPUs that the run may use.
+    cores: u32,
+    /// Whether the run reads the machine-wide signals.
+    signals: bool,
+}
+
+/// The contents of a run's file.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+struct RunFile {
+    run: RunEntry,
+    /// The newest capacity that the run knew of when it wrote the file, so
+    /// that the capacity outlives the run that last updated it.
+    capacity: Option<CapacityState>,
+}
+
+/// The ledger as one run sees it during a sync: the runs that are counted,
+/// and the capacity.
+#[derive(Debug, Default)]
+struct LedgerState {
+    /// The newest capacity that is not stale, if any.
+    capacity: Option<CapacityState>,
+    runs: BTreeMap<String, RunEntry>,
 }
 
 /// What a run reports to the ledger.
@@ -154,6 +175,8 @@ pub(super) struct SyncInput<'a> {
     pub(super) cpu_wait: Option<CpuWait>,
     /// The number of logical CPUs that the run may use.
     pub(super) cores: u32,
+    /// Whether the run reads the machine-wide signals.
+    pub(super) signals: bool,
 }
 
 /// What a run learns from the ledger.
@@ -170,6 +193,8 @@ pub(super) struct SyncOutput {
     pub(super) hold_back: Option<HoldBack>,
     /// The number of runs in the ledger, including this one.
     pub(super) runs: usize,
+    /// Whether this run is the one that updates the capacity.
+    pub(super) leader: bool,
     /// The combined demand of those runs.
     pub(super) demand: TotalDemand,
     /// The reading the capacity was updated from, if this sync updated it.
@@ -179,103 +204,118 @@ pub(super) struct SyncOutput {
     pub(super) cpu_wait: Option<f64>,
 }
 
-/// An error accessing the ledger.
-#[derive(Debug, Error)]
-pub(super) enum LedgerError {
-    /// The lock was held by someone else for longer than the timeout.
-    #[error("timed out waiting for the lock on `{path}`")]
-    LockTimeout { path: Utf8PathBuf },
-
-    /// The ledger was written by a newer version of nextest, and its fields
-    /// could not be read.
-    #[error(
-        "`{path}` was written by a newer version of nextest \
-         (format version {major}.{minor}), and could not be read",
-        major = LEDGER_MAJOR_VERSION,
-    )]
-    NewerVersion {
-        path: Utf8PathBuf,
-        minor: u64,
-        #[source]
-        error: serde_json::Error,
-    },
-
-    /// The ledger is not a regular file with a single link (checked on Unix
-    /// only).
-    #[cfg(unix)]
-    #[error("`{path}` is not a regular file with a single link")]
-    NotAFile { path: Utf8PathBuf },
-
-    /// An I/O error.
-    #[error("failed to access `{path}`")]
-    Io {
-        path: Utf8PathBuf,
-        #[source]
-        error: io::Error,
-    },
-}
-
-/// A handle to the ledger file.
+/// A handle to the ledger directory, for one run.
 #[derive(Debug)]
 pub(super) struct Ledger {
-    path: Utf8PathBuf,
+    dir: Utf8PathBuf,
+    /// The files of the other runs as last read, by key. A file that cannot
+    /// be read for a moment is taken to be unchanged.
+    peers: BTreeMap<String, RunFile>,
+    /// The capacity that this run last wrote.
+    capacity: Option<CapacityState>,
+    /// Whether this run has written its file.
+    written: bool,
+    /// Until when, in milliseconds since the Unix epoch, files that are
+    /// missing are taken to be unchanged, after this run's own file was found
+    /// missing.
+    recovering_until: Option<u64>,
 }
 
 impl Ledger {
-    /// Creates `dir` if necessary and returns a handle to the ledger in it.
+    /// Creates the ledger directory in `dir` if necessary, and returns a
+    /// handle to it.
     ///
-    /// On Unix, the directory and the ledger are hardened against shared
-    /// directories, as described in [_The ledger_]. On Windows, symbolic links
-    /// are followed: creating one takes a privilege or Developer Mode, and the
-    /// default directory is private to the user.
+    /// On Unix, the directories that this creates are accessible only to the
+    /// current user, and files in the ledger are not opened through a
+    /// symbolic link, as described in [_The ledger_]. On Windows, symbolic
+    /// links are followed: creating one takes a privilege or Developer Mode,
+    /// and the default directory is private to the user.
     ///
     /// [_The ledger_]: https://nexte.st/docs/design/architecture/load-aware-scheduling/#the-ledger
-    pub(super) fn open(dir: &Utf8Path) -> Result<Self, LedgerError> {
-        create_dir(dir).map_err(|error| LedgerError::Io {
-            path: dir.to_owned(),
+    pub(super) fn open(dir: &Utf8Path) -> Result<Self, LoadAwareSchedulingError> {
+        let dir = dir.join(ledger_dir_name(LEDGER_MAJOR_VERSION));
+        create_dir(&dir).map_err(|error| LoadAwareSchedulingError::Io {
+            action: "create the ledger directory",
+            path: dir.clone(),
             error,
         })?;
         Ok(Self {
-            path: dir.join(ledger_file_name(LEDGER_MAJOR_VERSION)),
+            dir,
+            peers: BTreeMap::new(),
+            capacity: None,
+            written: false,
+            recovering_until: None,
         })
     }
 
     /// Records this run's demand and returns its share of the capacity.
     ///
-    /// `now_ms` reads the wall-clock time, and is called once the lock is
-    /// held, so that a wait for the lock does not age the heartbeat. `sample`
-    /// reads the machine-wide counters. It is only called if the capacity is
-    /// due for an update or (re)initialization, and with the lock held, so
-    /// that the sample and the update are consistent.
+    /// `now_ms` reads the wall-clock time. `sample` reads the machine-wide
+    /// counters. It is only called if this run is due to update or
+    /// (re)initialize the capacity.
     pub(super) fn sync(
-        &self,
+        &mut self,
         input: SyncInput<'_>,
         now_ms: impl FnOnce() -> u64,
         sample: impl FnOnce() -> Sample,
-    ) -> Result<SyncOutput, LedgerError> {
-        self.with_locked(|state| state.sync(input, now_ms(), sample))
+    ) -> Result<SyncOutput, LoadAwareSchedulingError> {
+        let now = now_ms();
+        self.read_peers(input.key, now)?;
+        let mut state = LedgerState::default();
+        let mut capacities = Vec::with_capacity(self.peers.len() + 1);
+        capacities.extend(self.capacity);
+        for (key, file) in &self.peers {
+            state.runs.insert(key.clone(), file.run);
+            // Only live runs pass the capacity on: the file of a run that is
+            // gone could otherwise bring back a capacity from before the clock
+            // went back.
+            if now.abs_diff(file.run.heartbeat_ms) <= HEARTBEAT_EXPIRY_MS {
+                capacities.extend(file.capacity);
+            }
+        }
+        state.capacity = newest_capacity(capacities, now);
+        let out = state.sync(input, now, sample);
+        let file = RunFile {
+            run: state.runs[input.key],
+            capacity: state.capacity,
+        };
+        self.write(input.key, &file)?;
+        self.written = true;
+        self.capacity = state.capacity;
+        Ok(out)
     }
 
-    /// Removes this run from the ledger.
-    pub(super) fn leave(&self, key: &str) -> Result<(), LedgerError> {
-        self.with_locked(|state| {
-            state.runs.remove(key);
-        })
+    /// Removes this run's file from the ledger.
+    pub(super) fn leave(&mut self, key: &str) -> Result<(), LoadAwareSchedulingError> {
+        // A later sync writes the file anew, rather than find it gone.
+        self.written = false;
+        let path = self.run_path(key, RUN_FILE_EXTENSION);
+        match fs::remove_file(&path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                Err(LoadAwareSchedulingError::Io {
+                    action: "remove",
+                    path,
+                    error,
+                })
+            }
+            _ => Ok(()),
+        }
     }
 
-    /// Returns whether a ledger of another major format version in the same
-    /// directory is in use. Its runs do not coordinate with this run.
+    /// Returns whether a ledger of another major format version next to this
+    /// one is in use. Its runs do not coordinate with this run.
     ///
     /// This is best effort: a ledger that cannot be inspected is skipped.
     pub(super) fn incompatible(&self, now_ms: u64) -> bool {
-        let Some(dir) = self.path.parent() else {
+        let Some(parent) = self.dir.parent() else {
             return false;
         };
-        let entries = match dir.read_dir_utf8() {
+        let entries = match parent.read_dir_utf8() {
             Ok(entries) => entries,
             Err(error) => {
                 debug!(
-                    "failed to look for other load-aware scheduling ledgers in `{dir}`: {error}"
+                    "failed to look for other load-aware scheduling ledgers in \
+                     `{parent}`: {error}"
                 );
                 return false;
             }
@@ -283,116 +323,170 @@ impl Ledger {
         entries.filter_map(Result::ok).any(|entry| {
             ledger_major_version(entry.file_name()).is_some_and(|major| major != LEDGER_MAJOR_VERSION)
                 // This does not follow symbolic links.
-                && entry.metadata().is_ok_and(|metadata| {
-                    metadata.is_file()
-                        && metadata.modified().is_ok_and(|modified| {
-                            now_ms.abs_diff(unix_ms(modified)) <= ACTIVE_LEDGER_MS
+                && entry.metadata().is_ok_and(|metadata| metadata.is_dir())
+                && entry.path().read_dir_utf8().is_ok_and(|mut files| {
+                    files.any(|file| {
+                        file.and_then(|file| file.metadata()).is_ok_and(|metadata| {
+                            metadata.modified().is_ok_and(|modified| {
+                                now_ms.abs_diff(unix_ms(modified)) <= ACTIVE_LEDGER_MS
+                            })
                         })
+                    })
                 })
         })
     }
 
-    fn with_locked<R>(&self, f: impl FnOnce(&mut LedgerState) -> R) -> Result<R, LedgerError> {
-        let io_error = |error| LedgerError::Io {
-            path: self.path.clone(),
-            error,
+    /// Reads the files of the other runs into `self.peers`, and removes the
+    /// files that have not been modified for a long time.
+    fn read_peers(&mut self, own_key: &str, now_ms: u64) -> Result<(), LoadAwareSchedulingError> {
+        let io_error = |action, path: &Utf8Path| {
+            let path = path.to_owned();
+            move |error| LoadAwareSchedulingError::Io {
+                action,
+                path,
+                error,
+            }
         };
-        // Every other run waits for this one while it holds the lock (see the
-        // priority module). Declared first, so that it is dropped last, after
-        // the file.
-        let _priority = RaisedPriority::raise();
-
-        // Reopen the file every time: if someone deletes it, a handle kept
-        // open would lock a file nobody else can see.
-        let open = || {
-            open_options()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(&self.path)
-        };
-        let mut file = match open() {
+        let entries = match self.dir.read_dir_utf8() {
+            Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                // The directory was removed (for example, by a cache
-                // cleanup): recreate it.
-                if let Some(dir) = self.path.parent() {
-                    create_dir(dir).map_err(io_error)?;
+                // The directory was removed (for example, by a cache cleanup):
+                // recreate it. Its runs write their files again with their next
+                // syncs.
+                create_dir(&self.dir)
+                    .map_err(io_error("create the ledger directory", &self.dir))?;
+                self.recover(now_ms);
+                return Ok(());
+            }
+            Err(error) => return Err(io_error("read the ledger directory", &self.dir)(error)),
+        };
+        let now = unix_ms(SystemTime::now());
+        let mut peers = BTreeMap::new();
+        let mut saw_own = false;
+        for entry in entries {
+            let entry = entry.map_err(io_error("read the ledger directory", &self.dir))?;
+            let path = entry.path();
+            // This does not follow symbolic links, and the file is skipped if
+            // it is gone by now.
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if !metadata.is_file() {
+                continue;
+            }
+            let modified_ms = metadata.modified().map(unix_ms).ok();
+            if modified_ms.is_some_and(|modified| now.abs_diff(modified) > REMOVE_AFTER_MS) {
+                debug!("removing `{path}` from the load-aware scheduling ledger: it is stale");
+                _ = fs::remove_file(path);
+                continue;
+            }
+            let Some(key) = path
+                .file_stem()
+                .filter(|_| path.extension() == Some(RUN_FILE_EXTENSION))
+            else {
+                continue;
+            };
+            if key == own_key {
+                saw_own = true;
+                continue;
+            }
+            match read_run_file(path) {
+                Ok(file) => {
+                    peers.insert(key.to_owned(), file);
                 }
-                open()
+                // The run left meanwhile.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    // Possibly a moment's hiccup, such as a scanner that has the
+                    // file open on Windows: take the file to be unchanged. If
+                    // it stays unreadable, its last contents expire.
+                    debug!("failed to read `{path}` in the load-aware scheduling ledger: {error}");
+                    if let Some(file) = self.peers.remove(key) {
+                        peers.insert(key.to_owned(), file);
+                    }
+                }
+            }
+        }
+        if self.written && !saw_own {
+            self.recover(now_ms);
+        }
+        if self
+            .recovering_until
+            .is_some_and(|until| now_ms < until && now_ms.abs_diff(until) <= HEARTBEAT_EXPIRY_MS)
+        {
+            for (key, file) in mem::take(&mut self.peers) {
+                peers.entry(key).or_insert(file);
+            }
+        } else {
+            self.recovering_until = None;
+        }
+        self.peers = peers;
+        Ok(())
+    }
+
+    /// Notes that this run's own file is gone: the directory was removed (for
+    /// example, by a cache cleanup), or the file was removed while this run
+    /// was suspended. The other runs' files may be gone for the same reason
+    /// until they write them again, so for a heartbeat's expiry, files that
+    /// are missing are taken to be unchanged: forgetting them would widen this
+    /// run's share. Their last contents expire meanwhile, like any others.
+    fn recover(&mut self, now_ms: u64) {
+        self.recovering_until = Some(now_ms.saturating_add(HEARTBEAT_EXPIRY_MS));
+    }
+
+    /// Writes this run's file: to a temporary file first, which is then
+    /// renamed over the old file, so that other runs read either the old or
+    /// the new contents, never a mix of both.
+    fn write(&self, key: &str, file: &RunFile) -> Result<(), LoadAwareSchedulingError> {
+        let bytes = serde_json::to_vec(file).expect("a run file serializes");
+        let temp = self.run_path(key, TEMP_FILE_EXTENSION);
+        let path = self.run_path(key, RUN_FILE_EXTENSION);
+        let write = || -> Result<(), (&'static str, &Utf8Path, io::Error)> {
+            let mut out = create_new(&temp).map_err(|error| ("create", temp.as_path(), error))?;
+            out.write_all(&bytes)
+                .map_err(|error| ("write", temp.as_path(), error))?;
+            drop(out);
+            fs::rename(&temp, &path).map_err(|error| ("replace", path.as_path(), error))
+        };
+        let result = match write() {
+            Err((_, _, error)) if error.kind() == io::ErrorKind::NotFound => {
+                // The directory was removed: recreate it.
+                create_dir(&self.dir)
+                    .map_err(|error| ("create", self.dir.as_path(), error))
+                    .and_then(|()| write())
             }
             other => other,
-        }
-        .map_err(io_error)?;
-        self.check_file(&file)?;
-        self.lock(&file)?;
-        // The file may have been removed while this run waited for the lock.
-        // Other runs then lock a new file, and a write to this one would be
-        // lost: it has no link any more.
-        self.check_file(&file)?;
-        let locked_at = Instant::now();
-
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).map_err(io_error)?;
-        let mut document = Document::parse(&bytes, &self.path)?;
-        let ret = f(&mut document.state);
-
-        // Overwrite in place, then cut off what is left of a longer previous
-        // version. A writer killed midway leaves the old contents or a mix
-        // that does not parse (which is read as empty), never an empty file
-        // for a successful write.
-        let bytes = document.into_bytes();
-        file.seek(SeekFrom::Start(0)).map_err(io_error)?;
-        file.write_all(&bytes).map_err(io_error)?;
-        file.set_len(bytes.len() as u64).map_err(io_error)?;
-        // Release the lock before closing the file, so that whatever closing
-        // involves (such as a file system filter that scans a modified file)
-        // happens outside the lock. If this fails, closing the file releases
-        // the lock.
-        _ = file.unlock();
-        let held = locked_at.elapsed();
-        if held >= LOCK_TIMEOUT {
-            debug!(
-                "held the load-aware scheduling ledger lock for {:.1} ms, \
-                 longer than other runs wait for it",
-                held.as_secs_f64() * 1000.0
-            );
-        }
-        Ok(ret)
+        };
+        result.map_err(|(action, path, error)| {
+            // Do not leave the temporary file behind. If this fails too, the
+            // file is removed once it is stale.
+            _ = fs::remove_file(&temp);
+            LoadAwareSchedulingError::Io {
+                action,
+                path: path.to_owned(),
+                error,
+            }
+        })
     }
 
-    /// Checks that `file` is a regular file with a single link (on Unix).
-    #[cfg(unix)]
-    fn check_file(&self, file: &File) -> Result<(), LedgerError> {
-        let metadata = file.metadata().map_err(|error| LedgerError::Io {
-            path: self.path.clone(),
-            error,
-        })?;
-        if !metadata.is_file() || metadata.nlink() != 1 {
-            return Err(LedgerError::NotAFile {
-                path: self.path.clone(),
-            });
-        }
-        Ok(())
+    fn run_path(&self, key: &str, extension: &str) -> Utf8PathBuf {
+        self.dir.join(format!("{key}.{extension}"))
     }
+}
 
-    #[cfg(not(unix))]
-    fn check_file(&self, _file: &File) -> Result<(), LedgerError> {
-        Ok(())
-    }
-
-    fn lock(&self, file: &File) -> Result<(), LedgerError> {
-        acquire_lock_with_retry(file, FileLockKind::Exclusive, LOCK_TIMEOUT, LOCK_RETRY).map_err(
-            |error| match error {
-                FileLockError::Timeout => LedgerError::LockTimeout {
-                    path: self.path.clone(),
-                },
-                FileLockError::Io(error) => LedgerError::Io {
-                    path: self.path.clone(),
-                    error,
-                },
-            },
-        )
-    }
+/// Of `capacities`, the newest one that is not stale at `now`: the one with
+/// the most updates, and of those, the most recent one.
+fn newest_capacity(
+    capacities: impl IntoIterator<Item = CapacityState>,
+    now: u64,
+) -> Option<CapacityState> {
+    capacities
+        .into_iter()
+        // This also skips a capacity written before the clock went back by
+        // more than the staleness, which would otherwise be the newest until
+        // the clock caught up.
+        .filter(|capacity| now.abs_diff(capacity.updated_ms) <= CAPACITY_STALE_MS)
+        .max_by_key(|capacity| (capacity.generation, capacity.updated_ms))
 }
 
 /// Creates `dir` and any missing parents. On Unix, they are accessible only to
@@ -405,17 +499,44 @@ fn create_dir(dir: &Utf8Path) -> io::Result<()> {
     builder.create(dir)
 }
 
-/// The options that ledger files are opened for reading with. On Unix, they
-/// do not follow a symbolic link, do not block on a FIFO, and a file they
-/// create is accessible only to the current user.
+/// The options that files in the ledger are opened with. On Unix, they do not
+/// follow a symbolic link, do not block on a FIFO, and a file they create is
+/// accessible only to the current user.
 fn open_options() -> OpenOptions {
+    #[cfg_attr(not(unix), expect(unused_mut, reason = "only Unix sets flags"))]
     let mut options = OpenOptions::new();
-    options.read(true);
     #[cfg(unix)]
     options
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .mode(0o600);
     options
+}
+
+/// Reads and parses a run's file.
+fn read_run_file(path: &Utf8Path) -> io::Result<RunFile> {
+    let mut file = open_options().read(true).open(path)?;
+    // On Unix, the file may have been replaced by something other than a
+    // regular file since its metadata was read.
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    serde_json::from_slice(&bytes).map_err(io::Error::other)
+}
+
+/// Creates `path`, which must not exist yet: a temporary file left behind
+/// by a writer that was killed is removed first. Creating a new file never
+/// writes through a link that someone else placed there.
+fn create_new(path: &Utf8Path) -> io::Result<fs::File> {
+    let create = || open_options().write(true).create_new(true).open(path);
+    match create() {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            fs::remove_file(path)?;
+            create()
+        }
+        other => other,
+    }
 }
 
 /// Converts a wall-clock time to milliseconds since the Unix epoch, or zero
@@ -425,102 +546,6 @@ pub(super) fn unix_ms(time: SystemTime) -> u64 {
         .map_or(0, |since| {
             u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
         })
-}
-
-/// The ledger file as read: the fields that this version knows, and the whole
-/// file, so that the fields it does not know survive a rewrite.
-#[derive(Debug, Default)]
-struct Document {
-    root: Map<String, Value>,
-    state: LedgerState,
-    /// The capacity as read, to tell whether a sync updated it.
-    read_capacity: Option<CapacityState>,
-}
-
-impl Document {
-    fn parse(bytes: &[u8], path: &Utf8Path) -> Result<Self, LedgerError> {
-        if bytes.is_empty() {
-            return Ok(Self::default());
-        }
-        let root: Map<String, Value> = match serde_json::from_slice(bytes) {
-            Ok(root) => root,
-            Err(error) => {
-                // Most likely a writer was killed mid-write. The ledger heals
-                // itself (see the module documentation).
-                debug!("discarding the unreadable load-aware scheduling ledger `{path}`: {error}");
-                return Ok(Self::default());
-            }
-        };
-        match serde_json::from_value::<LedgerState>(Value::Object(root.clone())) {
-            Ok(state) => Ok(Self {
-                read_capacity: state.capacity,
-                root,
-                state,
-            }),
-            Err(error) => {
-                // This is not a torn write. If a newer version wrote fields
-                // that this one cannot read, leave them alone.
-                match root.get("minor").and_then(Value::as_u64) {
-                    Some(minor) if minor > u64::from(LEDGER_MINOR_VERSION) => {
-                        Err(LedgerError::NewerVersion {
-                            path: path.to_owned(),
-                            minor,
-                            error,
-                        })
-                    }
-                    _ => {
-                        warn!("resetting the load-aware scheduling ledger `{path}`: {error}");
-                        Ok(Self::default())
-                    }
-                }
-            }
-        }
-    }
-
-    fn into_bytes(self) -> Vec<u8> {
-        let Self {
-            mut root,
-            state,
-            read_capacity,
-        } = self;
-        #[expect(
-            clippy::unnecessary_min_or_max,
-            reason = "the minor version is still zero"
-        )]
-        let minor = state.minor.max(LEDGER_MINOR_VERSION);
-        root.insert("minor".to_owned(), minor.into());
-        if state.capacity != read_capacity {
-            match state.capacity {
-                Some(capacity) => {
-                    let capacity = serde_json::to_value(capacity).expect("the capacity serializes");
-                    root.insert("capacity".to_owned(), capacity);
-                }
-                None => {
-                    root.remove("capacity");
-                }
-            }
-        }
-        let mut runs = match root.remove("runs") {
-            Some(Value::Object(runs)) => runs,
-            _ => Map::new(),
-        };
-        runs.retain(|key, _| state.runs.contains_key(key));
-        for (key, entry) in state.runs {
-            let Value::Object(fields) =
-                serde_json::to_value(entry).expect("a run entry serializes")
-            else {
-                unreachable!("a run entry serializes to an object");
-            };
-            match runs.get_mut(&key) {
-                Some(Value::Object(existing)) => existing.extend(fields),
-                _ => {
-                    runs.insert(key, Value::Object(fields));
-                }
-            }
-        }
-        root.insert("runs".to_owned(), Value::Object(runs));
-        serde_json::to_vec(&root).expect("the ledger serializes")
-    }
 }
 
 impl LedgerState {
@@ -545,6 +570,8 @@ impl LedgerState {
                 running: input.running,
                 heartbeat_ms: now,
                 cpu_wait: input.cpu_wait,
+                cores: input.cores,
+                signals: input.signals,
             },
         );
 
@@ -575,10 +602,25 @@ impl LedgerState {
             updated_ms: capacity.updated_ms,
             hold_back: capacity.hold_back,
             runs: self.runs.len(),
+            leader: self.leader() == Some(input.key),
             demand,
             reading,
             cpu_wait,
         }
+    }
+
+    /// The run that updates the capacity: of the runs that read the
+    /// machine-wide signals, the one with the smallest key, or if none does,
+    /// the run with the smallest key. Every run that sees the same runs agrees
+    /// on it, and none waits for it: while runs disagree, for example right
+    /// after a run joined, both may update the capacity, and the newest update
+    /// wins.
+    fn leader(&self) -> Option<&str> {
+        self.runs
+            .iter()
+            .find(|(_, run)| run.signals)
+            .or_else(|| self.runs.iter().next())
+            .map(|(key, _)| key.as_str())
     }
 
     /// The shares of `capacity`, in the order of the runs.
@@ -621,8 +663,9 @@ impl LedgerState {
         demand
     }
 
-    /// Updates the capacity if it is due, and returns it with the reading it
-    /// was updated from, if any.
+    /// Updates the capacity if it is due and this run is the leader, and
+    /// returns it with the reading it was updated from, if any. Any run
+    /// (re)initializes a capacity that is missing or stale.
     fn update_capacity(
         &mut self,
         input: SyncInput<'_>,
@@ -631,6 +674,13 @@ impl LedgerState {
         cpu_wait: Option<f64>,
         sample: impl FnOnce() -> Sample,
     ) -> (CapacityState, Option<Reading>) {
+        let cores = self
+            .runs
+            .values()
+            .map(|run| run.cores)
+            .max()
+            .unwrap_or(input.cores)
+            .max(1);
         let current = match self.capacity {
             Some(capacity) if now.abs_diff(capacity.updated_ms) <= CAPACITY_STALE_MS => capacity,
             _ => {
@@ -640,10 +690,6 @@ impl LedgerState {
                     Sample::Counters(counters) => Some(counters),
                     Sample::Unsupported | Sample::Failed => None,
                 };
-                let cores = self
-                    .capacity
-                    .map_or(0, |stale| stale.cores)
-                    .max(input.cores);
                 let threads = (cores / 2).max(1);
                 return (self.set_capacity(threads, now, counters, None, cores), None);
             }
@@ -651,16 +697,18 @@ impl LedgerState {
         // A clock that went back by more than the interval makes the update
         // due too, instead of holding the capacity until the clock catches
         // up. The sample then starts over (the interval is invalid).
-        if now.abs_diff(current.updated_ms) < CONTROL_INTERVAL_MS {
+        if now.abs_diff(current.updated_ms) < CONTROL_INTERVAL_MS - CONTROL_SLACK_MS
+            || self.leader() != Some(input.key)
+        {
             return (current, None);
         }
 
-        let cores = current.cores.max(input.cores).max(1);
         let sampled = match sample() {
             Sample::Counters(counters) => counters,
-            // A run without signals, where another run has them (for example,
-            // one that may use fewer CPUs than the host has, see the Linux
-            // signals), leaves the capacity to that run.
+            // The leader reads signals if any run does, as far as this run
+            // knows: runs that see different sets of runs (for example, right
+            // after one joined) may disagree on the leader. Leave the capacity
+            // to the run that read them.
             Sample::Unsupported if current.counters.is_some() => return (current, None),
             Sample::Unsupported => {
                 // Without signals, the capacity is the machine's core count:
@@ -732,6 +780,9 @@ impl LedgerState {
             updated_ms,
             counters,
             hold_back,
+            generation: self
+                .capacity
+                .map_or(0, |previous| previous.generation.wrapping_add(1)),
             cores,
         };
         self.capacity = Some(capacity);
@@ -741,18 +792,12 @@ impl LedgerState {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(windows)]
-    use super::super::priority::test_helpers::{current_thread_priority, set_priority_class};
     use super::*;
     use camino_tempfile::Utf8TempDir;
-    use serde_json::json;
+    use serde_json::{Value, json};
     #[cfg(unix)]
     use std::{ffi::CString, sync::mpsc};
-    use std::{fs, thread, time::Instant};
-    #[cfg(windows)]
-    use windows_sys::Win32::System::Threading::{
-        IDLE_PRIORITY_CLASS, THREAD_PRIORITY_TIME_CRITICAL,
-    };
+    use std::{fs::File, thread, time::Duration};
 
     /// The input of a run whose tests each take one thread.
     fn input(key: &str, held: u32, wanted: u32) -> SyncInput<'_> {
@@ -764,11 +809,24 @@ mod tests {
             running: held,
             cpu_wait: None,
             cores: 8,
+            signals: true,
         }
     }
 
-    fn ledger_path(dir: &Utf8TempDir) -> Utf8PathBuf {
-        dir.path().join(ledger_file_name(LEDGER_MAJOR_VERSION))
+    /// The path of the file of the run `key` in the ledger in `dir`.
+    fn run_path(dir: &Utf8Path, key: &str) -> Utf8PathBuf {
+        dir.join(ledger_dir_name(LEDGER_MAJOR_VERSION))
+            .join(format!("{key}.{RUN_FILE_EXTENSION}"))
+    }
+
+    /// Sets the modification time of `path` to `age` ago.
+    fn age_file(path: &Utf8Path, age: Duration) {
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() - age)
+            .unwrap();
     }
 
     fn read_json(path: &Utf8Path) -> Value {
@@ -901,37 +959,47 @@ mod tests {
     }
 
     #[test]
-    fn the_capacity_does_not_depend_on_which_run_updates_it() {
-        // Run a may use 4 CPUs, and run b 8.
+    fn only_the_leader_updates_the_capacity() {
+        // Run a may use 4 CPUs and reads no signals, and run b may use 8 and
+        // reads them.
         let a = SyncInput {
             cores: 4,
+            signals: false,
             ..input("a", 0, 14)
         };
-        let b = input("b", 0, 14);
+        let b = input("b", 4, 14);
         let mut state = LedgerState::default();
         let out = state.sync(a, 10_000, || Sample::Unsupported);
-        assert_eq!(out.capacity, 2, "half of a's CPUs");
-        // Without signals, the capacity is the core count, shared fairly.
-        let out = state.sync(b, 10_300, || Sample::Unsupported);
-        assert_eq!((out.capacity, out.share), (8, 4), "b's CPUs");
-        let out = state.sync(a, 10_600, || Sample::Unsupported);
-        assert_eq!(out.capacity, 8, "the most CPUs of a run");
-
-        // b reads signals, and a does not.
-        state.sync(b, 10_900, || Sample::Counters(counters(10_900, 0, 0.0)));
-        let out = state.sync(a, 11_200, || Sample::Unsupported);
+        assert_eq!((out.capacity, out.leader), (2, true), "half of a's CPUs");
+        let out = state.sync(a, 10_300, || Sample::Unsupported);
         assert_eq!(
-            (out.capacity, out.updated_ms),
-            (8, 10_900),
-            "a leaves the capacity to b"
+            out.capacity, 4,
+            "without signals, the capacity is the core count"
         );
-        let out = state.sync(b, 11_500, || Sample::Counters(counters(11_500, 1, 0.0)));
-        assert!(out.reading.is_some(), "b's readings go on");
-        assert_eq!(out.capacity, 7, "saturated: shrinks by one");
 
-        let later = 11_500 + CAPACITY_STALE_MS + 1;
+        // b reads signals, so it leads once it joins.
+        let out = state.sync(b, 10_400, || panic!("sampled too early"));
+        assert!(out.leader, "b leads");
+        let out = state.sync(a, 10_700, || panic!("only the leader samples"));
+        assert_eq!((out.capacity, out.leader), (4, false));
+        let out = state.sync(b, 10_700, || Sample::Counters(counters(10_700, 0, 0.0)));
+        assert_eq!(
+            (out.capacity, out.reading),
+            (4, None),
+            "b's first sample is a baseline"
+        );
+        let out = state.sync(b, 11_000, || Sample::Counters(counters(11_000, 1, 1.0)));
+        assert!(out.reading.is_some(), "b's readings go on");
+        assert_eq!(out.capacity, 8, "idle: grows, up to b's CPUs");
+
+        // b is gone, and the capacity went stale: any run reinitializes it.
+        let later = 11_000 + CAPACITY_STALE_MS + 1;
         let out = state.sync(a, later, || Sample::Unsupported);
-        assert_eq!(out.capacity, 4, "reinitialized to half of b's CPUs");
+        assert_eq!(
+            (out.capacity, out.runs),
+            (2, 1),
+            "reinitialized to half of a's CPUs"
+        );
     }
 
     #[test]
@@ -944,6 +1012,8 @@ mod tests {
             next_weight: 0,
             running: 4,
             heartbeat_ms: 10_000,
+            cores: 8,
+            signals: true,
             cpu_wait: Some(CpuWait {
                 runnable: 4.0,
                 waiting: 2.0,
@@ -1024,32 +1094,95 @@ mod tests {
     }
 
     #[test]
-    fn the_file_is_shared_and_survives_corruption() {
+    fn runs_read_each_others_files_and_skip_unreadable_ones() {
         let dir = Utf8TempDir::new().unwrap();
-        let ledger = Ledger::open(dir.path()).unwrap();
-        let other = Ledger::open(dir.path()).unwrap();
+        let mut a = Ledger::open(dir.path()).unwrap();
+        let mut b = Ledger::open(dir.path()).unwrap();
 
-        let out = ledger
+        let out = a
             .sync(input("a", 0, 14), || 10_000, || Sample::Unsupported)
             .unwrap();
         assert_eq!(out.runs, 1);
-        let out = other
-            .sync(input("b", 0, 14), || 10_000, || Sample::Unsupported)
+        let out = b
+            .sync(input("b", 0, 14), || 10_000, || panic!("sampled too early"))
             .unwrap();
-        assert_eq!(out.runs, 2, "both handles see the same file");
+        assert_eq!(out.runs, 2, "b reads a's file");
 
-        fs::write(ledger_path(&dir), b"{ not json").unwrap();
-        let out = ledger
-            .sync(input("a", 0, 14), || 10_100, || Sample::Unsupported)
+        fs::write(run_path(dir.path(), "a"), b"{ not json").unwrap();
+        let out = b
+            .sync(input("b", 0, 14), || 10_100, || panic!("sampled too early"))
             .unwrap();
-        assert_eq!(out.runs, 1, "an unreadable file starts over");
+        assert_eq!(
+            out.runs, 2,
+            "a file that cannot be read is taken to be unchanged"
+        );
+        let mut c = Ledger::open(dir.path()).unwrap();
+        let out = c
+            .sync(input("c", 0, 14), || 10_100, || panic!("sampled too early"))
+            .unwrap();
+        assert_eq!(out.runs, 2, "a run that never read it skips it");
 
-        other.leave("b").unwrap();
-        ledger.leave("a").unwrap();
-        let out = ledger
-            .sync(input("c", 0, 1), || 10_200, || Sample::Unsupported)
+        a.leave("a").unwrap();
+        b.leave("b").unwrap();
+        let out = c
+            .sync(input("c", 0, 14), || 10_200, || panic!("sampled too early"))
             .unwrap();
         assert_eq!(out.runs, 1, "a and b left");
+    }
+
+    #[test]
+    fn the_newest_capacity_survives_a_clock_that_went_back() {
+        let dir = Utf8TempDir::new().unwrap();
+        let mut a = Ledger::open(dir.path()).unwrap();
+        let mut b = Ledger::open(dir.path()).unwrap();
+        a.sync(input("a", 0, 14), || 20_000, || Sample::Unsupported)
+            .unwrap();
+        b.sync(input("b", 0, 14), || 20_100, || panic!("sampled too early"))
+            .unwrap();
+
+        // The clock went back by 2 seconds: every copy of the capacity is
+        // stamped later than the leader's next update.
+        let updated = a
+            .sync(input("a", 0, 14), || 18_000, || Sample::Unsupported)
+            .unwrap();
+        assert_eq!(
+            updated.updated_ms, 18_000,
+            "the leader updated the capacity"
+        );
+        let out = b
+            .sync(input("b", 0, 14), || 18_100, || panic!("sampled too early"))
+            .unwrap();
+        assert_eq!(out.updated_ms, 18_000, "and the update is the newest");
+        let out = a
+            .sync(input("a", 0, 14), || 18_300, || Sample::Unsupported)
+            .unwrap();
+        assert_eq!(out.updated_ms, 18_300, "the leader goes on from it");
+    }
+
+    #[test]
+    fn the_capacity_outlives_the_run_that_updated_it() {
+        let dir = Utf8TempDir::new().unwrap();
+        let mut a = Ledger::open(dir.path()).unwrap();
+        let mut b = Ledger::open(dir.path()).unwrap();
+        a.sync(input("a", 0, 14), || 10_000, || Sample::Unsupported)
+            .unwrap();
+        let updated = a
+            .sync(input("a", 0, 14), || 10_300, || Sample::Unsupported)
+            .unwrap();
+        assert_eq!(updated.capacity, 8, "the core count, without signals");
+        b.sync(input("b", 0, 14), || 10_400, || panic!("sampled too early"))
+            .unwrap();
+        a.leave("a").unwrap();
+
+        // A new run continues from the capacity that b passed on.
+        let mut c = Ledger::open(dir.path()).unwrap();
+        let out = c
+            .sync(input("c", 0, 14), || 10_500, || panic!("sampled too early"))
+            .unwrap();
+        assert_eq!(
+            (out.capacity, out.updated_ms),
+            (updated.capacity, updated.updated_ms)
+        );
     }
 
     #[test]
@@ -1087,6 +1220,8 @@ mod tests {
                     next_weight: 1,
                     running,
                     heartbeat_ms: 10_000,
+                    cores: 8,
+                    signals: true,
                     cpu_wait: None,
                 };
                 state.runs.insert(key.to_owned(), entry);
@@ -1124,6 +1259,8 @@ mod tests {
                 next_weight,
                 running: 4,
                 heartbeat_ms: 10_000,
+                cores: 8,
+                signals: true,
                 cpu_wait: None,
             };
             state.runs.insert("b".to_owned(), entry);
@@ -1135,8 +1272,10 @@ mod tests {
                 Sample::Counters(counters(10_300, 1, 1.0))
             });
             assert_eq!(out.capacity, 12, "{case}: the shares were full");
-            // b reports what it held under its share of 4.
-            let out = state.sync(input("b"), 10_600, || {
+            // b reports what it held under its share of 4, and a, which leads,
+            // updates the capacity.
+            state.sync(input("b"), 10_450, || panic!("only the leader samples"));
+            let out = state.sync(input("a"), 10_600, || {
                 Sample::Counters(counters(10_600, 2, 1.0))
             });
             assert!(out.reading.is_some(), "{case}: the capacity was updated");
@@ -1176,6 +1315,8 @@ mod tests {
                 next_weight: 1,
                 running: 4,
                 heartbeat_ms: b_heartbeat_ms,
+                cores: 8,
+                signals: true,
                 cpu_wait: wait(b_runnable, 0.0),
             };
             state.runs.insert("b".to_owned(), b);
@@ -1191,302 +1332,122 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_that_is_gone_is_cleared() {
+    fn a_run_file_holds_the_run_and_the_capacity() {
         let dir = Utf8TempDir::new().unwrap();
-        let ledger = Ledger::open(dir.path()).unwrap();
-        let wait = CpuWait {
-            runnable: 2.0,
-            waiting: 0.5,
-        };
+        let mut ledger = Ledger::open(dir.path()).unwrap();
         let busy = SyncInput {
-            cpu_wait: Some(wait),
+            cpu_wait: Some(CpuWait {
+                runnable: 2.0,
+                waiting: 0.5,
+            }),
             ..input("a", 2, 2)
         };
         ledger
             .sync(busy, || 10_000, || Sample::Unsupported)
             .unwrap();
-        let json = read_json(&ledger_path(&dir));
+        let json = read_json(&run_path(dir.path(), "a"));
         assert_eq!(
-            json["runs"]["a"]["cpu-wait"],
+            json["run"]["cpu-wait"],
             json!({ "runnable": 2.0, "waiting": 0.5 })
         );
-        ledger
-            .sync(input("a", 0, 0), || 10_100, || Sample::Unsupported)
-            .unwrap();
-        let json = read_json(&ledger_path(&dir));
-        assert_eq!(
-            json["runs"]["a"]["cpu-wait"],
-            Value::Null,
-            "a wait from an earlier sync does not survive the merge"
-        );
-    }
-
-    #[test]
-    fn fields_of_newer_versions_survive_a_rewrite() {
-        let dir = Utf8TempDir::new().unwrap();
-        let path = ledger_path(&dir);
-        let run = |newer: u32| {
-            json!({
-                "held": 1, "wanted": 1, "next-weight": 0, "running": 1,
-                "heartbeat-ms": 10_000, "newer": newer,
-            })
-        };
-        let newer = json!({
-            "minor": LEDGER_MINOR_VERSION + 1,
-            "newer": true,
-            "capacity": {
-                "threads": 4, "updated-ms": 10_000, "counters": null,
-                "hold-back": "a-newer-reason", "cores": 8, "newer": true,
-            },
-            "runs": { "a": run(1), "b": run(2) },
-        });
-        fs::write(&path, newer.to_string()).unwrap();
-        let ledger = Ledger::open(dir.path()).unwrap();
-
-        // Too early to update the capacity.
-        let out = ledger
-            .sync(input("a", 0, 3), || 10_100, || panic!("sampled too early"))
-            .unwrap();
-        assert_eq!(out.hold_back, Some(HoldBack::Other), "an unknown reason");
-        let mut expected = newer.clone();
-        expected["runs"]["a"]["held"] = 0.into();
-        expected["runs"]["a"]["wanted"] = 3.into();
-        expected["runs"]["a"]["next-weight"] = 1.into();
-        expected["runs"]["a"]["running"] = 0.into();
-        expected["runs"]["a"]["heartbeat-ms"] = 10_100.into();
-        expected["runs"]["a"]["cpu-wait"] = Value::Null;
-        // An optional field that this version knows, and that an entry lacks,
-        // is written as `null`.
-        expected["runs"]["b"]["cpu-wait"] = Value::Null;
-        assert_eq!(
-            read_json(&path),
-            expected,
-            "only this run's known fields changed"
-        );
-
-        // The capacity is due, and b expired.
-        let now = 10_001 + HEARTBEAT_EXPIRY_MS;
-        ledger
-            .sync(input("a", 0, 3), || now, || Sample::Unsupported)
-            .unwrap();
-        let json = read_json(&path);
-        assert_eq!(json["minor"], LEDGER_MINOR_VERSION + 1, "the minor is kept");
-        assert_eq!(json["newer"], true);
-        assert_eq!(
-            json["capacity"],
-            json!({
-                "threads": 8, "updated-ms": now, "counters": null, "hold-back": null,
-                "cores": 8,
-            }),
-            "an updated capacity is replaced"
-        );
-        assert_eq!(
-            json["runs"].as_object().unwrap().keys().collect::<Vec<_>>(),
-            ["a"],
-            "b expired"
-        );
-        assert_eq!(json["runs"]["a"]["newer"], 1);
-    }
-
-    #[test]
-    fn a_ledger_with_unreadable_fields_is_reset_unless_it_is_newer() {
-        let cases = [
-            ("no minor", json!({ "runs": 5 }), true),
-            (
-                "the same minor",
-                json!({ "minor": LEDGER_MINOR_VERSION, "runs": 5 }),
-                true,
-            ),
-            (
-                "a newer minor",
-                json!({ "minor": LEDGER_MINOR_VERSION + 1, "runs": 5 }),
-                false,
-            ),
-        ];
-        for (case, contents, reset) in cases {
-            let dir = Utf8TempDir::new().unwrap();
-            let path = ledger_path(&dir);
-            fs::write(&path, contents.to_string()).unwrap();
-            let ledger = Ledger::open(dir.path()).unwrap();
-            let result = ledger.sync(input("a", 0, 1), || 10_000, || Sample::Unsupported);
-            if reset {
-                assert_eq!(result.unwrap().runs, 1, "{case}");
-            } else {
-                let error = result.unwrap_err();
-                assert!(
-                    matches!(error, LedgerError::NewerVersion { .. }),
-                    "{case}: {error}"
-                );
-                assert_eq!(read_json(&path), contents, "{case}: left alone");
-            }
-        }
-    }
-
-    #[test]
-    fn active_ledgers_of_other_versions_are_found() {
-        let now = SystemTime::now();
-        // Each case is a file name, and the age of a file by that name, or
-        // `None` for a directory.
-        let active = Some(Duration::ZERO);
-        let stale = Some(Duration::from_millis(ACTIVE_LEDGER_MS + 1_000));
-        let cases = [
-            (
-                "an active ledger of another version",
-                "ledger-v2.json",
-                active,
-                true,
-            ),
-            ("a stale ledger", "ledger-v2.json", stale, false),
-            ("not a ledger", "ledger-vx.json", active, false),
-            ("a directory", "ledger-v2.json", None, false),
-        ];
-        for (case, name, age, expected) in cases {
-            let dir = Utf8TempDir::new().unwrap();
-            let ledger = Ledger::open(dir.path()).unwrap();
-            fs::write(ledger_path(&dir), "{}").unwrap();
-            let path = dir.path().join(name);
-            match age {
-                Some(age) => {
-                    fs::write(&path, "{}").unwrap();
-                    File::options()
-                        .write(true)
-                        .open(&path)
-                        .unwrap()
-                        .set_modified(now - age)
-                        .unwrap();
-                }
-                None => fs::create_dir(&path).unwrap(),
-            }
-            assert_eq!(ledger.incompatible(unix_ms(now)), expected, "{case}");
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_ledger_is_private_and_not_opened_through_a_link() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
-
-        let dir = Utf8TempDir::new().unwrap();
-        let ledger_dir = dir.path().join("a").join("b");
-        let ledger = Ledger::open(&ledger_dir).unwrap();
-        let mode = |path: &Utf8Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&ledger_dir), 0o700);
-        ledger
-            .sync(input("a", 0, 1), || 10_000, || Sample::Unsupported)
-            .unwrap();
-        let path = ledger_dir.join(ledger_file_name(LEDGER_MAJOR_VERSION));
-        assert_eq!(mode(&path), 0o600);
-
-        let target = dir.path().join("target");
-        fs::write(&target, "target").unwrap();
-        fs::remove_file(&path).unwrap();
-        symlink(&target, &path).unwrap();
-        let error = ledger
-            .sync(input("a", 0, 1), || 10_000, || Sample::Unsupported)
-            .unwrap_err();
-        assert!(matches!(error, LedgerError::Io { .. }), "{error}");
-        assert_eq!(fs::read_to_string(&target).unwrap(), "target");
-
-        fs::remove_file(&path).unwrap();
-        fs::hard_link(&target, &path).unwrap();
-        let error = ledger
-            .sync(input("a", 0, 1), || 10_000, || Sample::Unsupported)
-            .unwrap_err();
-        assert!(matches!(error, LedgerError::NotAFile { .. }), "{error}");
-        assert_eq!(fs::read_to_string(&target).unwrap(), "target");
-    }
-
-    #[test]
-    fn a_removed_directory_is_recreated() {
-        let dir = Utf8TempDir::new().unwrap();
-        let ledger_dir = dir.path().join("ledger");
-        let ledger = Ledger::open(&ledger_dir).unwrap();
-        ledger
-            .sync(input("a", 0, 1), || 10_000, || Sample::Unsupported)
-            .unwrap();
-        fs::remove_dir_all(&ledger_dir).unwrap();
-        let out = ledger
-            .sync(input("b", 0, 1), || 10_100, || Sample::Unsupported)
-            .unwrap();
-        assert_eq!(out.runs, 1, "the ledger starts over");
+        assert_eq!(json["run"]["heartbeat-ms"], 10_000);
+        assert_eq!(json["capacity"]["threads"], 4);
         assert!(
-            ledger_dir
-                .join(ledger_file_name(LEDGER_MAJOR_VERSION))
-                .is_file(),
-            "and is written"
+            !dir.path()
+                .join(ledger_dir_name(LEDGER_MAJOR_VERSION))
+                .join(format!("a.{TEMP_FILE_EXTENSION}"))
+                .exists(),
+            "the temporary file was renamed"
         );
     }
 
-    #[cfg(unix)]
     #[test]
-    fn a_fifo_is_not_used_as_the_ledger() {
+    fn fields_of_newer_versions_are_ignored() {
         let dir = Utf8TempDir::new().unwrap();
-        let ledger = Ledger::open(dir.path()).unwrap();
-        let path = CString::new(ledger_path(&dir).into_string()).unwrap();
-        // SAFETY: the path is a valid C string.
-        let ret = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
-        assert_eq!(ret, 0, "{}", io::Error::last_os_error());
-
-        // Opening a FIFO for reading and writing does not block on Linux or
-        // macOS, so this checks that the ledger is used only if it is a
-        // regular file. If the sync blocks anyway, its thread is left behind.
-        let (sender, receiver) = mpsc::channel();
-        thread::spawn(move || {
-            _ = sender.send(ledger.sync(input("a", 0, 1), || 10_000, || Sample::Unsupported));
+        let mut ledger = Ledger::open(dir.path()).unwrap();
+        let newer = json!({
+            "run": {
+                "held": 1, "wanted": 3, "next-weight": 1, "running": 1,
+                "heartbeat-ms": 10_000, "cpu-wait": null, "cores": 8,
+                "signals": true, "new-field": [1, 2],
+            },
+            "capacity": null,
+            "new-section": {},
         });
-        let error = receiver
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the sync does not block")
-            .unwrap_err();
-        assert!(matches!(error, LedgerError::NotAFile { .. }), "{error}");
-    }
-
-    #[test]
-    fn a_held_lock_times_out() {
-        let dir = Utf8TempDir::new().unwrap();
-        let ledger = Ledger::open(dir.path()).unwrap();
-        let holder = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(ledger_path(&dir))
+        fs::write(run_path(dir.path(), "b"), newer.to_string()).unwrap();
+        let out = ledger
+            .sync(input("a", 0, 14), || 10_000, || Sample::Unsupported)
             .unwrap();
-        holder.lock().unwrap();
-        let start = Instant::now();
-        let error = ledger.leave("a").unwrap_err();
-        assert!(matches!(error, LedgerError::LockTimeout { .. }), "{error}");
-        assert!(start.elapsed() >= LOCK_TIMEOUT);
-        drop(holder);
-        ledger.leave("a").unwrap();
+        assert_eq!(out.runs, 2, "the newer run is counted");
+        assert_eq!(out.demand.wanted, 17);
     }
 
     #[test]
-    fn contending_runs_all_sync() {
-        // Each handle has a lock of its own, so threads with a handle each
-        // contend for the lock the way runs in separate processes do.
+    fn stale_files_are_removed() {
+        let dir = Utf8TempDir::new().unwrap();
+        let mut ledger = Ledger::open(dir.path()).unwrap();
+        let ledger_dir = dir.path().join(ledger_dir_name(LEDGER_MAJOR_VERSION));
+        let stale = Duration::from_millis(REMOVE_AFTER_MS + 1_000);
+        // A run's file, a temporary file left behind by a writer that was
+        // killed, and a file that is not a run's.
+        let gone = run_path(dir.path(), "gone");
+        let temp = ledger_dir.join(format!("gone.{TEMP_FILE_EXTENSION}"));
+        let other = ledger_dir.join("other");
+        for path in [&gone, &temp, &other] {
+            fs::write(path, "{}").unwrap();
+            age_file(path, stale);
+        }
+        let fresh = ledger_dir.join("fresh");
+        fs::write(&fresh, "{}").unwrap();
+        let out = ledger
+            .sync(input("a", 0, 1), || 10_000, || Sample::Unsupported)
+            .unwrap();
+        assert_eq!(out.runs, 1);
+        for path in [&gone, &temp, &other] {
+            assert!(!path.exists(), "{path} was removed");
+        }
+        assert!(fresh.exists(), "a fresh file is left alone");
+    }
+
+    #[test]
+    fn a_run_file_is_replaced_while_another_run_reads_it() {
+        // On Windows, the rename must succeed while another process has the
+        // old file open, as standard library files are by default.
+        let dir = Utf8TempDir::new().unwrap();
+        let mut ledger = Ledger::open(dir.path()).unwrap();
+        ledger
+            .sync(input("a", 0, 1), || 10_000, || Sample::Unsupported)
+            .unwrap();
+        let path = run_path(dir.path(), "a");
+        let mut reader = File::open(&path).unwrap();
+        ledger
+            .sync(input("a", 1, 1), || 10_100, || Sample::Unsupported)
+            .expect("the file was replaced while it was open");
+        let mut old = String::new();
+        reader.read_to_string(&mut old).unwrap();
+        assert!(old.contains("\"heartbeat-ms\":10000"), "{old}");
+        let new = fs::read_to_string(&path).unwrap();
+        assert!(new.contains("\"heartbeat-ms\":10100"), "{new}");
+    }
+
+    #[test]
+    fn concurrent_runs_all_sync() {
+        // Each thread syncs as its own run, the way runs in separate processes
+        // do: every sync must succeed, while the others replace their files
+        // and read this one's.
         const RUNS: usize = 8;
         const SYNCS: usize = 25;
         let dir = Utf8TempDir::new().unwrap();
-        // Far beyond what the syncs take, so that a lock that is never
-        // released fails the test instead of hanging it.
-        let deadline = Instant::now() + Duration::from_secs(30);
         let runs: Vec<_> = (0..RUNS)
             .map(|i| {
-                let ledger = Ledger::open(dir.path()).unwrap();
+                let mut ledger = Ledger::open(dir.path()).unwrap();
                 thread::spawn(move || {
                     let key = format!("run-{i}");
                     for _ in 0..SYNCS {
                         // A fixed clock, so that no entry expires.
-                        while let Err(error) =
-                            ledger.sync(input(&key, 1, 1), || 10_000, || Sample::Unsupported)
-                        {
-                            assert!(
-                                matches!(error, LedgerError::LockTimeout { .. }),
-                                "{key}: {error}"
-                            );
-                            assert!(Instant::now() < deadline, "{key}: the lock stays held");
-                        }
+                        ledger
+                            .sync(input(&key, 1, 1), || 10_000, || Sample::Unsupported)
+                            .unwrap_or_else(|error| panic!("{key}: {error}"));
                     }
                 })
             })
@@ -1498,19 +1459,158 @@ mod tests {
             .unwrap()
             .sync(input("probe", 0, 0), || 10_000, || Sample::Unsupported)
             .unwrap();
-        assert_eq!(out.runs, RUNS + 1, "no write lost another run's entry");
+        assert_eq!(out.runs, RUNS + 1, "every run's file is there");
     }
 
-    #[cfg(windows)]
     #[test]
-    fn the_lock_is_held_at_a_raised_priority() {
+    fn active_ledgers_of_other_versions_are_found() {
+        let now = SystemTime::now();
+        let active = Duration::ZERO;
+        let stale = Duration::from_millis(ACTIVE_LEDGER_MS + 1_000);
+        // Each case is a name, and whether it is a directory with a file of
+        // the given age in it (or an empty one), or a file.
+        enum Entry {
+            Dir(Option<Duration>),
+            File,
+        }
+        let cases = [
+            (
+                "an active ledger of another version",
+                "runs-v2",
+                Entry::Dir(Some(active)),
+                true,
+            ),
+            ("a stale ledger", "runs-v2", Entry::Dir(Some(stale)), false),
+            ("an empty ledger", "runs-v2", Entry::Dir(None), false),
+            ("not a ledger", "runs-vx", Entry::Dir(Some(active)), false),
+            ("a file", "runs-v2", Entry::File, false),
+        ];
+        for (case, name, entry, expected) in cases {
+            let dir = Utf8TempDir::new().unwrap();
+            let ledger = Ledger::open(dir.path()).unwrap();
+            let path = dir.path().join(name);
+            match entry {
+                Entry::Dir(age) => {
+                    fs::create_dir(&path).unwrap();
+                    if let Some(age) = age {
+                        let file = path.join("run.json");
+                        fs::write(&file, "{}").unwrap();
+                        age_file(&file, age);
+                    }
+                }
+                Entry::File => fs::write(&path, "{}").unwrap(),
+            }
+            assert_eq!(ledger.incompatible(unix_ms(now)), expected, "{case}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_ledger_is_private_and_not_used_through_a_link() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
         let dir = Utf8TempDir::new().unwrap();
-        let ledger = Ledger::open(dir.path()).unwrap();
-        // Raised only in a low priority class.
-        set_priority_class(IDLE_PRIORITY_CLASS);
-        let before = current_thread_priority();
-        let during = ledger.with_locked(|_| current_thread_priority()).unwrap();
-        assert_eq!(during, THREAD_PRIORITY_TIME_CRITICAL);
-        assert_eq!(current_thread_priority(), before, "restored afterwards");
+        let base = dir.path().join("a").join("b");
+        let mut ledger = Ledger::open(&base).unwrap();
+        let ledger_dir = base.join(ledger_dir_name(LEDGER_MAJOR_VERSION));
+        let mode = |path: &Utf8Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&base), 0o700);
+        assert_eq!(mode(&ledger_dir), 0o700);
+        ledger
+            .sync(input("a", 0, 1), || 10_000, || Sample::Unsupported)
+            .unwrap();
+        assert_eq!(mode(&run_path(&base, "a")), 0o600);
+
+        // Links in place of the run's temporary file and of another run's
+        // file are neither written through nor read.
+        let target = dir.path().join("target");
+        fs::write(&target, r#"{"run": "not a run"}"#).unwrap();
+        symlink(&target, ledger_dir.join(format!("a.{TEMP_FILE_EXTENSION}"))).unwrap();
+        symlink(&target, run_path(&base, "b")).unwrap();
+        let out = ledger
+            .sync(input("a", 0, 1), || 10_100, || Sample::Unsupported)
+            .unwrap();
+        assert_eq!(out.runs, 1, "the link is not read");
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            r#"{"run": "not a run"}"#,
+            "the link is not written through"
+        );
+    }
+
+    #[test]
+    fn a_removed_directory_is_recreated_without_forgetting_the_runs() {
+        let dir = Utf8TempDir::new().unwrap();
+        let base = dir.path().join("ledger");
+        let mut ledgers: Vec<_> = ["a", "b", "c"]
+            .into_iter()
+            .map(|key| {
+                let mut ledger = Ledger::open(&base).unwrap();
+                ledger
+                    .sync(input(key, 1, 1), || 10_000, || Sample::Unsupported)
+                    .unwrap();
+                (key, ledger)
+            })
+            .collect();
+        // Each run reads the others' files.
+        for (key, ledger) in &mut ledgers {
+            let out = ledger
+                .sync(input(key, 1, 1), || 10_050, || Sample::Unsupported)
+                .unwrap();
+            assert_eq!(out.runs, 3);
+        }
+        fs::remove_dir_all(&base).unwrap();
+
+        // b finds the directory gone, and then only its own file, but a and c
+        // count until they write their files again or expire.
+        let (_, b) = &mut ledgers[1];
+        for at in [10_100, 10_200] {
+            let out = b
+                .sync(input("b", 1, 1), || at, || Sample::Unsupported)
+                .unwrap();
+            assert_eq!(out.runs, 3, "at {at}: the runs are not forgotten");
+        }
+        assert!(
+            run_path(&base, "b").is_file(),
+            "the directory was recreated"
+        );
+        let (_, a) = &mut ledgers[0];
+        let out = a
+            .sync(input("a", 1, 1), || 10_300, || Sample::Unsupported)
+            .unwrap();
+        assert_eq!(out.runs, 3, "a finds its own file gone too");
+        let (_, b) = &mut ledgers[1];
+        let out = b
+            .sync(
+                input("b", 1, 1),
+                || 10_000 + HEARTBEAT_EXPIRY_MS + 1,
+                || Sample::Unsupported,
+            )
+            .unwrap();
+        assert_eq!(out.runs, 2, "c, which never wrote again, expired");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_in_the_ledger_is_skipped() {
+        let dir = Utf8TempDir::new().unwrap();
+        let mut ledger = Ledger::open(dir.path()).unwrap();
+        let path = CString::new(run_path(dir.path(), "b").into_string()).unwrap();
+        // SAFETY: the path is a valid C string.
+        let ret = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
+        assert_eq!(ret, 0, "{}", io::Error::last_os_error());
+
+        // Opening a FIFO for reading blocks until it has a writer, unless it
+        // is opened without blocking. If the sync blocks anyway, its thread is
+        // left behind.
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            _ = sender.send(ledger.sync(input("a", 0, 1), || 10_000, || Sample::Unsupported));
+        });
+        let out = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the sync does not block")
+            .unwrap();
+        assert_eq!(out.runs, 1, "the FIFO is not a run");
     }
 }

@@ -13,6 +13,7 @@ use crate::{
         elements::{FlakyResult, MaxFail, TerminateMode},
         scripts::{ScriptId, SetupScriptConfig},
     },
+    errors::LoadAwareSchedulingError,
     input::{InputEvent, InputHandler},
     list::{OwnedTestInstanceId, TestInstance, TestInstanceId, TestInstanceIdKey, TestList},
     output_spec::LiveSpec,
@@ -52,7 +53,7 @@ use tokio::{
     },
     time::MissedTickBehavior,
 };
-use tracing::debug;
+use tracing::{debug, error};
 
 /// Context for the dispatcher.
 ///
@@ -192,9 +193,10 @@ where
                     match res {
                         Ok(()) => InternalEvent::SchedulingChanged,
                         Err(_) => {
-                            // Load-aware scheduling has shut down.
+                            // Load-aware scheduling stopped during the run,
+                            // which only happens if its thread panicked.
                             scheduling_done = true;
-                            continue;
+                            InternalEvent::SchedulingStopped
                         }
                     }
                 }
@@ -359,6 +361,12 @@ where
                         }
                         CancelEvent::TestFailure => {
                             // A test failure has caused cancellation to begin.
+                            self.broadcast_request(RunUnitRequest::OtherCancel);
+                        }
+                        CancelEvent::LoadAwareSchedulingFailure => {
+                            // Load-aware scheduling failed. The running tests
+                            // were admitted within the run's share, so they
+                            // finish, but no more start.
                             self.broadcast_request(RunUnitRequest::OtherCancel);
                         }
                         CancelEvent::GlobalTimeout => {
@@ -558,7 +566,30 @@ where
             }
             InternalEvent::SchedulingChanged => {
                 self.scheduling_updated();
-                HandleEventResponse::None
+                let failed = self
+                    .scheduling
+                    .as_ref()
+                    .is_some_and(|scheduling| scheduling.snapshots.borrow().failed);
+                if failed {
+                    self.begin_cancel(
+                        CancelReason::LoadAwareSchedulingFailure,
+                        CancelEvent::LoadAwareSchedulingFailure,
+                    )
+                } else {
+                    HandleEventResponse::None
+                }
+            }
+            InternalEvent::SchedulingStopped => {
+                // Tests that wait for admission would wait forever, and running
+                // more tests unthrottled could oversubscribe the machine.
+                error!(
+                    "load-aware scheduling stopped unexpectedly: cancelling the run ({})",
+                    LoadAwareSchedulingError::DISABLE_HINT
+                );
+                self.begin_cancel(
+                    CancelReason::LoadAwareSchedulingFailure,
+                    CancelEvent::LoadAwareSchedulingFailure,
+                )
             }
             InternalEvent::Executor(ExecutorEvent::SetupScriptStarted {
                 stress_index,
@@ -1825,6 +1856,7 @@ fn send_to_test<'a>(
 enum InternalEvent<'a> {
     Tick,
     SchedulingChanged,
+    SchedulingStopped,
     Executor(ExecutorEvent<'a>),
     Signal(SignalEvent),
     Input(InputEvent),
@@ -1863,6 +1895,7 @@ enum InfoEvent {
 enum CancelEvent {
     Report,
     TestFailure,
+    LoadAwareSchedulingFailure,
     GlobalTimeout,
     Signal(ShutdownRequest),
 }
@@ -2658,6 +2691,54 @@ mod tests {
         assert_eq!(
             take_event_summaries(&events),
             ["0 tests waited, capacity 10..=10, up to 3 runs", "finished"],
+        );
+    }
+
+    #[test]
+    fn a_scheduling_failure_cancels_the_run() {
+        let fixture = SchedulingFixture::new();
+        let [first, _] = fixture.instances();
+        let (publisher, snapshots) = fixture.snapshots();
+        let events = Mutex::new(Vec::new());
+        let mut cx = scheduling_test_cx(&events, snapshots);
+        let mut first_rx = send_waiting(&mut cx, first);
+        take_event_summaries(&events);
+
+        publisher.send_modify(|snapshot| snapshot.runs = 2);
+        assert_eq!(
+            cx.handle_event(InternalEvent::SchedulingChanged),
+            HandleEventResponse::None,
+            "a sync does not cancel the run",
+        );
+        publisher.send_modify(|snapshot| snapshot.failed = true);
+        assert_eq!(
+            cx.handle_event(InternalEvent::SchedulingChanged),
+            HandleEventResponse::Cancel(CancelEvent::LoadAwareSchedulingFailure),
+        );
+        assert_eq!(
+            cx.run_stats.cancel_reason,
+            Some(CancelReason::LoadAwareSchedulingFailure)
+        );
+        assert_eq!(
+            first_rx.try_recv().unwrap_err(),
+            TryRecvError::Disconnected,
+            "the waiting test ends",
+        );
+    }
+
+    #[test]
+    fn a_scheduling_thread_that_stopped_cancels_the_run() {
+        let fixture = SchedulingFixture::new();
+        let (_publisher, snapshots) = fixture.snapshots();
+        let events = Mutex::new(Vec::new());
+        let mut cx = scheduling_test_cx(&events, snapshots);
+        assert_eq!(
+            cx.handle_event(InternalEvent::SchedulingStopped),
+            HandleEventResponse::Cancel(CancelEvent::LoadAwareSchedulingFailure),
+        );
+        assert_eq!(
+            cx.run_stats.cancel_reason,
+            Some(CancelReason::LoadAwareSchedulingFailure)
         );
     }
 

@@ -24,10 +24,7 @@ use super::{
 };
 use crate::{
     errors::{RunIdResolutionError, RunStoreError},
-    helpers::{
-        ThemeCharacters, decimal_char_width,
-        file_lock::{FileLockError, FileLockKind, acquire_lock_with_retry},
-    },
+    helpers::{ThemeCharacters, decimal_char_width},
     redact::Redactor,
 };
 use camino::{Utf8Path, Utf8PathBuf};
@@ -38,10 +35,11 @@ use semver::Version;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt,
-    fs::File,
+    fs::{File, TryLockError},
     io,
     num::NonZero,
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 static RUNS_LOCK_FILE_NAME: &str = "runs.lock";
@@ -153,7 +151,7 @@ impl RunStore {
                 error,
             })?;
 
-        acquire_lock(&file, &lock_file_path, FileLockKind::Shared)?;
+        acquire_lock_with_retry(&file, &lock_file_path, LockKind::Shared)?;
         let result = read_runs_json(&self.runs_dir)?;
         let run_id_index = RunIdIndex::new(&result.runs);
 
@@ -185,7 +183,7 @@ impl RunStore {
                 error,
             })?;
 
-        acquire_lock(&file, &lock_file_path, FileLockKind::Exclusive)?;
+        acquire_lock_with_retry(&file, &lock_file_path, LockKind::Exclusive)?;
         let result = read_runs_json(&self.runs_dir)?;
 
         Ok(ExclusiveLockedRunStore {
@@ -1146,32 +1144,51 @@ impl RunStoreSnapshot {
     }
 }
 
-/// How long to wait for the run store lock before giving up.
+/// The kind of lock to acquire.
+#[derive(Clone, Copy)]
+enum LockKind {
+    Shared,
+    Exclusive,
+}
+
+/// Acquires a file lock with retries, timing out after 5 seconds.
 ///
 /// This handles both brief contention (another nextest process finishing up)
 /// and filesystems where locking may not work properly (e.g., NFS).
-const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// The interval between attempts to take the run store lock.
-const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(100);
-
-/// Acquires a lock on the run store's lock file, with retries, timing out
-/// after [`LOCK_TIMEOUT`].
-fn acquire_lock(
+fn acquire_lock_with_retry(
     file: &File,
     lock_file_path: &Utf8Path,
-    kind: FileLockKind,
+    kind: LockKind,
 ) -> Result<(), RunStoreError> {
-    acquire_lock_with_retry(file, kind, LOCK_TIMEOUT, LOCK_RETRY_INTERVAL).map_err(|error| {
-        match error {
-            FileLockError::Timeout => RunStoreError::FileLockTimeout {
-                path: lock_file_path.to_owned(),
-                timeout_secs: LOCK_TIMEOUT.as_secs(),
-            },
-            FileLockError::Io(error) => RunStoreError::FileLock {
-                path: lock_file_path.to_owned(),
-                error,
-            },
+    const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+    const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(100);
+
+    let start = Instant::now();
+    loop {
+        let result = match kind {
+            LockKind::Shared => file.try_lock_shared(),
+            LockKind::Exclusive => file.try_lock(),
+        };
+
+        match result {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::WouldBlock) => {
+                // Lock is held by another process. Retry if we haven't timed out.
+                if start.elapsed() >= LOCK_TIMEOUT {
+                    return Err(RunStoreError::FileLockTimeout {
+                        path: lock_file_path.to_owned(),
+                        timeout_secs: LOCK_TIMEOUT.as_secs(),
+                    });
+                }
+                thread::sleep(LOCK_RETRY_INTERVAL);
+            }
+            Err(TryLockError::Error(error)) => {
+                // Some other error (e.g., locking not supported on this filesystem).
+                return Err(RunStoreError::FileLock {
+                    path: lock_file_path.to_owned(),
+                    error,
+                });
+            }
         }
-    })
+    }
 }

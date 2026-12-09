@@ -605,6 +605,18 @@ mod tests {
         });
         assert_eq!(warnings, "warning: 1/1 test was not run due to interrupt\n");
 
+        let warnings = final_warnings_for(FinalRunStats::Cancelled {
+            reason: Some(CancelReason::LoadAwareSchedulingFailure),
+            kind: RunStatsFailureKind::Test {
+                initial_run_count: 8,
+                not_run: 3,
+            },
+        });
+        assert_eq!(
+            warnings,
+            "warning: 3/8 tests were not run due to load-aware scheduling failure\n"
+        );
+
         // This warning is taken care of by cargo-nextest.
         let warnings = final_warnings_for(FinalRunStats::NoTestsRun);
         assert_eq!(warnings, "");

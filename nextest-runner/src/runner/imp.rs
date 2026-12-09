@@ -3,8 +3,7 @@
 
 use super::{
     DispatcherContext, ExecutorContext, LoadAwareSchedulingConfig, RunnerTaskState,
-    StressLoopAction,
-    load_aware_scheduling::{LoadAwareScheduling, warn_disabled},
+    StressLoopAction, load_aware_scheduling::LoadAwareScheduling,
 };
 use crate::{
     config::{
@@ -15,8 +14,8 @@ use crate::{
     double_spawn::DoubleSpawnInfo,
     errors::{
         ConfigureHandleInheritanceError, DebuggerCommandParseError, LoadAwareSchedulingDirError,
-        StressCountParseError, TestRunnerBuildError, TestRunnerExecuteErrors,
-        TracerCommandParseError,
+        LoadAwareSchedulingError, StressCountParseError, TestRunnerBuildError,
+        TestRunnerExecuteErrors, TracerCommandParseError,
     },
     input::{InputHandler, InputHandlerKind, InputHandlerStatus},
     list::{OwnedTestInstanceId, TestInstanceWithSettings, TestList},
@@ -272,7 +271,7 @@ pub struct TestRunnerBuilder {
     stress_condition: Option<StressCondition>,
     interceptor: Interceptor,
     expected_outstanding: Option<BTreeSet<OwnedTestInstanceId>>,
-    load_aware_scheduling: Option<LoadAwareSchedulingConfig>,
+    load_aware_scheduling: Option<Result<LoadAwareSchedulingConfig, LoadAwareSchedulingDirError>>,
 }
 
 impl TestRunnerBuilder {
@@ -343,18 +342,15 @@ impl TestRunnerBuilder {
     /// Shares test concurrency with the other nextest runs on this machine
     /// that use the same ledger directory, adapting to machine load.
     ///
-    /// If `config` is an error, this warns, and the run proceeds without
-    /// load-aware scheduling.
+    /// If `config` is an error, or load-aware scheduling cannot be set up,
+    /// [`build`](Self::build) fails: a run never goes on unthrottled instead.
     ///
     /// This is experimental.
     pub fn set_load_aware_scheduling(
         &mut self,
         config: Result<LoadAwareSchedulingConfig, LoadAwareSchedulingDirError>,
     ) -> &mut Self {
-        match config {
-            Ok(config) => self.load_aware_scheduling = Some(config),
-            Err(error) => warn_disabled(&error),
-        }
+        self.load_aware_scheduling = Some(config);
         self
     }
 
@@ -400,11 +396,15 @@ impl TestRunnerBuilder {
         // Runs with one test thread join too, so that the other runs count
         // them. They are never held up: the floor always admits a run's first
         // test.
-        let load_aware_scheduling = self
-            .load_aware_scheduling
-            .as_ref()
-            .and_then(|config| LoadAwareScheduling::start(config, run_id.to_string(), test_threads))
-            .map(Arc::new);
+        let load_aware_scheduling = match self.load_aware_scheduling {
+            Some(config) => {
+                let config = config.map_err(LoadAwareSchedulingError::Dir)?;
+                let scheduling =
+                    LoadAwareScheduling::start(&config, run_id.to_string(), test_threads)?;
+                Some(Arc::new(scheduling))
+            }
+            None => None,
+        };
 
         Ok(TestRunner {
             inner: TestRunnerInner {
