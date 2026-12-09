@@ -317,6 +317,9 @@ struct Actor {
     yielded_at: Option<Instant>,
     /// When the last successful sync happened.
     last_success: Instant,
+    /// Whether this run's file has been in the ledger since an earlier sync,
+    /// so that the runs that started with it have had the time to see it.
+    announced: bool,
     /// Whether the run was warned that it could not sync for a while, so that
     /// this is warned about once until it syncs again.
     warned: bool,
@@ -354,6 +357,7 @@ impl Actor {
             sample_failures: 0,
             yielded_at: None,
             last_success: Instant::now(),
+            announced: false,
             warned: false,
             scanned: None,
         }
@@ -535,10 +539,21 @@ impl Actor {
 
     fn synced(&mut self, now: Instant, (report, out): (Report, SyncOutput)) {
         self.processes.keep();
-        self.gate.set_share(out.share);
         self.last_reported = Some((report, now));
         self.leader = out.leader;
         self.changed_at = None;
+        if self.announced {
+            self.gate.set_share(out.share);
+        } else {
+            // Runs that start at the same time read the ledger before any of
+            // them has written its file, so each would find itself alone, and
+            // take the whole capacity. So a run's first sync only announces
+            // it: the run keeps starting one test at a time until its next
+            // sync, shortly after, by when the runs that started with it have
+            // announced themselves too.
+            self.announced = true;
+            self.changed_at = Some(now);
+        }
         self.retry_at = None;
         self.failures = 0;
         self.failing_since = None;
@@ -624,7 +639,7 @@ impl Actor {
 
     fn publish(&self, report: Report, out: &SyncOutput) {
         let snapshot = SchedulingSnapshot {
-            share: out.share,
+            share: self.gate.share(),
             capacity: out.capacity,
             hold_back: out.hold_back,
             runs: out.runs,
@@ -730,6 +745,14 @@ mod tests {
             }
         }
 
+        /// Like [`Self::new`], for a run whose file has been in the ledger since
+        /// an earlier sync, so that its syncs set its share.
+        fn announced(test_threads: u32, share: u32) -> Self {
+            let mut harness = Self::new(test_threads, share);
+            harness.actor.announced = true;
+            harness
+        }
+
         /// Asks for admission, and returns where the guard arrives.
         fn admit(&mut self, weight: u32, front: bool) -> oneshot::Receiver<AdmissionGuard> {
             self.actor.gate.admit_for_test(weight, front)
@@ -759,7 +782,7 @@ mod tests {
 
     #[test]
     fn syncs_are_driven_by_changes_and_waiting() {
-        let mut harness = Harness::new(8, 4);
+        let mut harness = Harness::announced(8, 4);
         let t0 = Instant::now();
         assert_eq!(harness.actor.next_sync(t0), Some(t0), "never synced");
         let first = harness.admit(1, false).try_recv().expect("fits");
@@ -808,7 +831,7 @@ mod tests {
 
     #[test]
     fn tests_that_a_sync_admits_are_synced_soon() {
-        let mut harness = Harness::new(8, 1);
+        let mut harness = Harness::announced(8, 1);
         let running = harness.admit(1, false).try_recv().expect("fits");
         let mut waiting = harness.admit(1, false);
         // Never synced: this syncs, which grows the share to what the run
@@ -833,10 +856,20 @@ mod tests {
         harness.actor.sync(now);
         let (report, _) = harness.actor.last_reported.unwrap();
         assert_eq!(report.wanted, 6);
-        assert_eq!(harness.actor.gate.share(), 4, "half of 8 cores");
-        harness.actor.sync(now);
+        assert_eq!(
+            harness.actor.gate.share(),
+            1,
+            "the first sync only announces the run"
+        );
+        assert_eq!(
+            harness.actor.next_sync(now),
+            Some(now + CHANGE_SYNC),
+            "the run syncs again shortly"
+        );
+        harness.actor.sync(now + CHANGE_SYNC);
         let (report, _) = harness.actor.last_reported.unwrap();
         assert_eq!(report.wanted, 6, "still no test: the claim stays");
+        assert_eq!(harness.actor.gate.share(), 4, "half of 8 cores");
         drop(harness.admit(1, false));
         harness.handle_releases();
         harness.actor.sync(now);
@@ -845,8 +878,33 @@ mod tests {
     }
 
     #[test]
+    fn runs_that_start_together_do_not_each_take_the_whole_capacity() {
+        let dir = Utf8TempDir::new().unwrap();
+        let mut actors: Vec<_> = ["a", "b"]
+            .into_iter()
+            .map(|key| {
+                let (requests, _receiver) = mpsc::channel();
+                let (publisher, _snapshot) = watch::channel(SchedulingSnapshot::default());
+                let ledger = Ledger::open(dir.path()).unwrap();
+                Actor::new(ledger, key.to_owned(), 8, true, 8, requests, publisher)
+            })
+            .collect();
+        let t0 = Instant::now();
+        // a syncs before b has written its file, and so finds itself alone.
+        for actor in &mut actors {
+            actor.sync(t0);
+            assert_eq!(actor.gate.share(), 1, "the first sync only announces");
+        }
+        for actor in &mut actors {
+            actor.sync(t0 + CHANGE_SYNC);
+        }
+        let shares: Vec<_> = actors.iter().map(|actor| actor.gate.share()).collect();
+        assert_eq!(shares, [2, 2], "each takes half of the capacity of 4");
+    }
+
+    #[test]
     fn syncs_publish_a_snapshot() {
-        let mut harness = Harness::new(6, 1);
+        let mut harness = Harness::announced(6, 1);
         // An active ledger of another major version.
         let other = harness
             .dir
@@ -907,7 +965,7 @@ mod tests {
 
     #[test]
     fn a_failing_ledger_keeps_the_share_then_fails_the_run() {
-        let mut harness = Harness::new(6, 1);
+        let mut harness = Harness::announced(6, 1);
         let t0 = harness.actor.last_success;
         harness.actor.sync(t0);
         assert_eq!(harness.actor.gate.share(), 4, "half of 8 cores");
