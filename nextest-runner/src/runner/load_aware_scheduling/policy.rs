@@ -8,8 +8,9 @@
 //!   reading of the machine's CPU and memory state.
 //! * [`fair_shares`] divides that capacity between the participating runs.
 //!
-//! Both are evaluated by whichever run holds the ledger lock, so they must
-//! give the same answer in every process for the same inputs.
+//! The capacity is updated by one run at a time, the leader, and every run
+//! computes its own share, so both must give the same answer in every process
+//! for the same inputs.
 
 use super::signals::{MemoryPressure, Reading};
 use serde::{Deserialize, Serialize};

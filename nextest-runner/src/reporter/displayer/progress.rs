@@ -816,6 +816,7 @@ fn progress_bar_cancel_prefix(reason: Option<CancelReason>, styles: &Styles) -> 
         Some(CancelReason::SetupScriptFailure)
         | Some(CancelReason::TestFailure)
         | Some(CancelReason::ReportError)
+        | Some(CancelReason::LoadAwareSchedulingFailure)
         | Some(CancelReason::GlobalTimeout)
         | Some(CancelReason::TestFailureImmediate)
         | Some(CancelReason::Signal)
@@ -865,9 +866,7 @@ pub(super) fn progress_bar_msg(
 /// Writes the run's share of the machine, and why the capacity is held back
 /// if it is.
 fn write_scheduling_str(snapshot: &SchedulingSnapshot, styles: &Styles, out: &mut String) {
-    if snapshot.suspended {
-        swrite!(out, "; scheduling {}", "suspended".style(styles.skip));
-    } else if snapshot.runs > 0 {
+    if snapshot.runs > 0 {
         swrite!(
             out,
             "; share {}/{} across {} {}",
@@ -1199,13 +1198,6 @@ mod tests {
                 "cpu_saturated",
                 SchedulingSnapshot {
                     hold_back: Some(HoldBack::CpuSaturated),
-                    ..synced.clone()
-                },
-            ),
-            (
-                "suspended",
-                SchedulingSnapshot {
-                    suspended: true,
                     ..synced.clone()
                 },
             ),

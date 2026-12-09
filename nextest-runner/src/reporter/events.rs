@@ -838,6 +838,7 @@ impl RunStats {
             ) => FinalRunStats::Failed { kind },
             Some(
                 CancelReason::ReportError
+                | CancelReason::LoadAwareSchedulingFailure
                 | CancelReason::GlobalTimeout
                 | CancelReason::Signal
                 | CancelReason::Interrupt
@@ -2499,6 +2500,10 @@ pub enum CancelReason {
     /// An error occurred while reporting results.
     ReportError,
 
+    /// Load-aware scheduling failed: its ledger could not be used for long
+    /// enough that the other runs on the machine no longer counted this one.
+    LoadAwareSchedulingFailure,
+
     /// A test failed and fail-fast with immediate termination was specified.
     TestFailureImmediate,
 
@@ -2521,6 +2526,7 @@ impl CancelReason {
             CancelReason::SetupScriptFailure => "setup script failure",
             CancelReason::TestFailure => "test failure",
             CancelReason::ReportError => "reporting error",
+            CancelReason::LoadAwareSchedulingFailure => "load-aware scheduling failure",
             CancelReason::TestFailureImmediate => "test failure",
             CancelReason::GlobalTimeout => "global timeout",
             CancelReason::Signal => "signal",
@@ -2831,7 +2837,7 @@ mod tests {
         Cancelled,
     }
 
-    const FAILURE_SUMMARY_BY_CANCEL_REASON: [(Option<CancelReason>, FailureSummary); 9] = [
+    const FAILURE_SUMMARY_BY_CANCEL_REASON: [(Option<CancelReason>, FailureSummary); 10] = [
         (None, FailureSummary::Failed),
         (
             Some(CancelReason::SetupScriptFailure),
@@ -2839,6 +2845,10 @@ mod tests {
         ),
         (Some(CancelReason::TestFailure), FailureSummary::Failed),
         (Some(CancelReason::ReportError), FailureSummary::Cancelled),
+        (
+            Some(CancelReason::LoadAwareSchedulingFailure),
+            FailureSummary::Cancelled,
+        ),
         (
             Some(CancelReason::TestFailureImmediate),
             FailureSummary::Failed,

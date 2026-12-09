@@ -3,7 +3,6 @@
 
 //! General support code for nextest-runner.
 
-pub(crate) mod file_lock;
 pub(crate) mod progress;
 
 use crate::{

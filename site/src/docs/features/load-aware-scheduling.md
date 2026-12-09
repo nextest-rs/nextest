@@ -57,7 +57,7 @@ The progress bar shows how many tests are waiting, and the run's share of the ca
         WAIT [ 00:00:01] my-crate tests::heavy_test
 ```
 
-Tests that wait are listed as `WAIT`, next to the running tests. If the capacity is held back from what the runs want, the reason follows the share: `[cpu saturated]` or `[memory pressure]`. If the run cannot use the [ledger](#scope) for a while (for example, because it cannot be written), it starts tests without waiting until it can again, and shows `scheduling suspended`. While another run holds the ledger's lock, the run keeps its share instead, and if that lasts longer than 3 seconds, it warns once.
+Tests that wait are listed as `WAIT`, next to the running tests. If the capacity is held back from what the runs want, the reason follows the share: `[cpu saturated]` or `[memory pressure]`.
 
 Querying test status (for example, by [pressing `t`](../reporting.md#live-output)) also shows the share, and how long each waiting test has waited:
 
@@ -73,11 +73,18 @@ If tests waited, or other runs shared the capacity, a line after the run summary
 
 If runs of a nextest version with an incompatible format are active, nextest warns once that it does not coordinate with them.
 
+## When coordination fails
+
+A run never goes on unthrottled because it cannot coordinate with the other runs: that would oversubscribe the machine.
+
+* If the [ledger](#scope) cannot be used when the run starts (for example, because its directory cannot be created or written), the run fails before any test starts. The error names the path and the operating system's error, and says how to turn the feature off.
+* If the ledger cannot be used during the run, the run keeps its current share, never more, and retries. After a second, it warns. After 3 seconds without a successful sync, the other runs no longer count it, so the run is cancelled with an error like the one above: its running tests finish, and no more start.
+
 ## Scope
 
 **Per user.** Runs of different users do not share a capacity, but each user's runs see the others' tests as machine load. (For why, see the [design document](../design/architecture/load-aware-scheduling.md#scope).)
 
-**The ledger.** Runs coordinate through a small file, the ledger, in `nextest/load-aware-scheduling` under the user's cache directory: `$XDG_CACHE_HOME` or `~/.cache` on Unix (including macOS), and `%LOCALAPPDATA%` on Windows. Runs share a capacity only with runs that use the same directory. To use a different one, set `NEXTEST_LOAD_AWARE_SCHEDULING_DIR` (an empty value is ignored). If the directory cannot be used, nextest warns, and runs tests as it would without load-aware scheduling.
+**The ledger.** Runs coordinate through the ledger, a directory with a small file per run, in `nextest/load-aware-scheduling` under the user's cache directory: `$XDG_CACHE_HOME` or `~/.cache` on Unix (including macOS), and `%LOCALAPPDATA%` on Windows. No run ever waits for another, so runs at a low priority on a busy machine do not hold each other up. Runs share a capacity only with runs that use the same directory. To use a different one, set `NEXTEST_LOAD_AWARE_SCHEDULING_DIR` (an empty value is ignored).
 
 **Containers and restricted CPUs.** A container usually has a cache directory of its own, so its runs share a capacity among themselves, but not with the host. On Linux, if nextest may use fewer CPUs than the host has (because of a CPU quota, a cpuset, or an affinity mask), the host's load says little about the CPUs that nextest may use. The same goes for an affinity mask, or more than one processor group, on Windows. The capacity is then fixed at the number of CPUs nextest may use: runs still share it fairly, but it does not follow load. Memory pressure is read for the whole machine as well, so the memory limit of a container is not seen.
 

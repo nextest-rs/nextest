@@ -85,12 +85,10 @@ pub(super) async fn request_admission(
     });
     let guard = match granted.await {
         Ok(guard) => guard,
-        // The actor only exits without replying if it panicked: admit
-        // freely, as with an unusable ledger.
-        Err(_) => AdmissionGuard {
-            requests: requests.clone(),
-            weight,
-        },
+        // The actor only exits without replying if it panicked. Then the
+        // dispatcher cancels the run, which ends this wait: running the test
+        // unthrottled instead could oversubscribe the machine.
+        Err(_) => std::future::pending().await,
     };
     debug!(
         weight,
@@ -117,8 +115,9 @@ pub(super) struct Gate {
     queue: VecDeque<Waiter>,
     /// Whether any test has asked for admission yet.
     seen_test: bool,
-    /// If true, the ledger is unusable and tests are admitted freely.
-    open: bool,
+    /// If true, no more tests are admitted, because load-aware scheduling
+    /// failed.
+    closed: bool,
 }
 
 impl Gate {
@@ -132,7 +131,7 @@ impl Gate {
             running: 0,
             queue: VecDeque::new(),
             seen_test: false,
-            open: false,
+            closed: false,
         }
     }
 
@@ -181,20 +180,15 @@ impl Gate {
         self.share
     }
 
-    /// Whether tests are admitted freely, because the ledger is unusable.
-    pub(super) fn is_open(&self) -> bool {
-        self.open
+    /// Admits no more tests, because load-aware scheduling failed. The tests
+    /// that wait keep waiting, until the run's cancellation ends them.
+    pub(super) fn close(&mut self) {
+        self.closed = true;
     }
 
     /// Sets the run's share of the machine, in test threads.
     pub(super) fn set_share(&mut self, share: u32) {
         self.share = share;
-    }
-
-    /// Sets whether tests are admitted freely, because the ledger is
-    /// unusable.
-    pub(super) fn set_open(&mut self, open: bool) {
-        self.open = open;
     }
 
     /// Queues a test that needs `weight` test threads, whose guard is sent
@@ -249,7 +243,7 @@ impl Gate {
     /// it, or if nothing of this run is running (so that every run makes
     /// progress, and a test heavier than the share can still run, alone).
     fn can_admit(&self, weight: u32) -> bool {
-        self.open || self.held == 0 || self.held.saturating_add(weight) <= self.share
+        !self.closed && (self.held == 0 || self.held.saturating_add(weight) <= self.share)
     }
 }
 
@@ -290,22 +284,14 @@ mod tests {
 
     #[test]
     fn tests_are_admitted_at_once_while_they_fit() {
-        let cases: [(&str, u32, bool, &[u32], usize); 5] = [
-            ("the share has room for two", 2, false, &[1, 1, 1], 2),
-            (
-                "a share of zero still admits one test",
-                0,
-                false,
-                &[1, 1],
-                1,
-            ),
-            ("a heavy test runs alone", 2, false, &[4, 1], 1),
-            ("tests behind a heavy one wait", 2, false, &[1, 4, 1], 1),
-            ("an unusable ledger admits freely", 1, true, &[1, 1, 1], 3),
+        let cases: [(&str, u32, &[u32], usize); 4] = [
+            ("the share has room for two", 2, &[1, 1, 1], 2),
+            ("a share of zero still admits one test", 0, &[1, 1], 1),
+            ("a heavy test runs alone", 2, &[4, 1], 1),
+            ("tests behind a heavy one wait", 2, &[1, 4, 1], 1),
         ];
-        for (case, share, open, weights, expected) in cases {
+        for (case, share, weights, expected) in cases {
             let (mut gate, _receiver) = new_gate(share);
-            gate.set_open(open);
             let mut granted: Vec<_> = weights
                 .iter()
                 .map(|&weight| gate.admit_for_test(weight, false))
@@ -317,6 +303,19 @@ mod tests {
                 .count();
             assert_eq!(admitted, expected, "{case}");
         }
+    }
+
+    #[test]
+    fn a_test_is_not_admitted_without_the_actor() {
+        // The actor only goes away if it panicked: the run is then cancelled,
+        // which ends the wait, rather than admitting the test unthrottled.
+        let (requests, receiver) = mpsc::channel();
+        drop(receiver);
+        let admission = std::pin::pin!(request_admission(&requests, 1, false));
+        assert!(
+            futures::FutureExt::now_or_never(admission).is_none(),
+            "the test keeps waiting"
+        );
     }
 
     #[test]
