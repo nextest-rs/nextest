@@ -317,9 +317,12 @@ struct Actor {
     yielded_at: Option<Instant>,
     /// When the last successful sync happened.
     last_success: Instant,
-    /// Whether this run's file has been in the ledger since an earlier sync,
-    /// so that the runs that started with it have had the time to see it.
+    /// Whether a sync has written this run's file, so that the runs that
+    /// start with it can see it.
     announced: bool,
+    /// Whether a sync has set the run's share: the first one only announces
+    /// the run.
+    sharing: bool,
     /// Whether the run was warned that it could not sync for a while, so that
     /// this is warned about once until it syncs again.
     warned: bool,
@@ -358,6 +361,7 @@ impl Actor {
             yielded_at: None,
             last_success: Instant::now(),
             announced: false,
+            sharing: false,
             warned: false,
             scanned: None,
         }
@@ -449,7 +453,10 @@ impl Actor {
         let Some((_, at)) = self.last_reported else {
             return Some(now);
         };
-        let interval = if self.gate.waiting() == 0 && !self.leader {
+        let interval = if !self.sharing {
+            // The run has only announced itself.
+            CHANGE_SYNC
+        } else if self.gate.waiting() == 0 && !self.leader {
             IDLE_SYNC
         } else {
             CONTENDED_SYNC
@@ -544,6 +551,7 @@ impl Actor {
         self.changed_at = None;
         if self.announced {
             self.gate.set_share(out.share);
+            self.sharing = true;
         } else {
             // Runs that start at the same time read the ledger before any of
             // them has written its file, so each would find itself alone, and
@@ -552,7 +560,6 @@ impl Actor {
             // sync, shortly after, by when the runs that started with it have
             // announced themselves too.
             self.announced = true;
-            self.changed_at = Some(now);
         }
         self.retry_at = None;
         self.failures = 0;
@@ -750,6 +757,7 @@ mod tests {
         fn announced(test_threads: u32, share: u32) -> Self {
             let mut harness = Self::new(test_threads, share);
             harness.actor.announced = true;
+            harness.actor.sharing = true;
             harness
         }
 
@@ -861,6 +869,8 @@ mod tests {
             1,
             "the first sync only announces the run"
         );
+        // Even if no test arrives meanwhile.
+        harness.actor.note_change(now);
         assert_eq!(
             harness.actor.next_sync(now),
             Some(now + CHANGE_SYNC),
