@@ -26,7 +26,7 @@ case "$expected" in
         ;;
     legacy)
         description="debug/deps and debug/.fingerprint, and no debug/build/<pkg>/<hash>/fingerprint"
-        hint="Cargo may have removed __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT. If so, run this step with a toolchain older than Rust 1.100."
+        hint="Only Cargo toolchains older than Rust 1.100 use the legacy layout by default. Check that this step runs under such a toolchain (for example, through RUSTUP_TOOLCHAIN)."
         ;;
     *)
         echo "error: unknown layout '$expected' (expected 'new' or 'legacy')" >&2
