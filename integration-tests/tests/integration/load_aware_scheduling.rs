@@ -284,10 +284,12 @@ fn unusable_ledger_directory_fails_the_run() {
 
     let output = scheduling_cli(&env_info, &project, &dir)
         .args(["-E", "test(=test_success)"])
+        .unchecked(true)
         .output();
 
-    assert!(
-        !output.exit_status.success(),
+    assert_eq!(
+        output.exit_status.code(),
+        Some(NextestExitCode::SETUP_ERROR),
         "the run fails rather than run tests unthrottled\n{output}"
     );
     let stderr = output.stderr_as_str();
