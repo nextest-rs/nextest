@@ -34,7 +34,7 @@ jobs:
         with:
           toolchain: stable
       - name: Install cargo release
-        uses: taiki-e/install-action@82cd3e7658a6f96c86c0234aeeda1748937cb0a1 # v2.85.13
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-release@0.25.0
       # Publish to crates.io before creating the GitHub release -- if the
@@ -82,7 +82,7 @@ jobs:
         with:
           toolchain: stable
       - name: Install cargo release
-        uses: taiki-e/install-action@82cd3e7658a6f96c86c0234aeeda1748937cb0a1 # v2.85.13
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-release@0.25.0
       - run: ./scripts/cargo-release-publish.sh
@@ -127,7 +127,7 @@ jobs:
         with:
           toolchain: stable
       - name: Install cargo release
-        uses: taiki-e/install-action@82cd3e7658a6f96c86c0234aeeda1748937cb0a1 # v2.85.13
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-release@0.25.0
       - run: ./scripts/cargo-release-publish.sh
@@ -302,7 +302,7 @@ jobs:
 
       - name: Install just on Windows
         if: endsWith(matrix.target, '-pc-windows-msvc')
-        uses: taiki-e/install-action@82cd3e7658a6f96c86c0234aeeda1748937cb0a1 # v2.85.13
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: just
       - name: Download verpatch on Windows
@@ -442,7 +442,7 @@ jobs:
         with:
           toolchain: stable
       - name: Install cargo release
-        uses: taiki-e/install-action@82cd3e7658a6f96c86c0234aeeda1748937cb0a1 # v2.85.13
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-release@0.25.0
       # The GitHub release must be marked as published (immutable) before Mukti
