@@ -120,8 +120,8 @@ pub mod usdt_probes {
         duration_nanos: u64,
     ) {
     }
-    pub fn run__start(run: &UsdtRunStart, run_id: ReportUuid) {}
-    pub fn run__done(run: &UsdtRunDone, run_id: ReportUuid) {}
+    pub fn run__start(run: &UsdtRunStart, run_id: &str) {}
+    pub fn run__done(run: &UsdtRunDone, run_id: &str) {}
     pub fn stress__sub__run__start(
         sub_run: &UsdtStressSubRunStart,
         stress_sub_run_id: &str,
@@ -221,14 +221,14 @@ macro_rules! fire_usdt {
     (UsdtRunStart { $($tt:tt)* }) => {{
         $crate::usdt::usdt_probes::run__start!(|| {
             let probe = $crate::usdt::UsdtRunStart { $($tt)* };
-            let run_id = probe.run_id;
+            let run_id = probe.run_id.to_string();
             (probe, run_id)
         })
     }};
     (UsdtRunDone { $($tt:tt)* }) => {{
         $crate::usdt::usdt_probes::run__done!(|| {
             let probe = $crate::usdt::UsdtRunDone { $($tt)* };
-            let run_id = probe.run_id;
+            let run_id = probe.run_id.to_string();
             (probe, run_id)
         })
     }};
