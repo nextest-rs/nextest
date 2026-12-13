@@ -96,7 +96,6 @@ Make a per-test-binary powers-of-two histogram of test execution times, with fig
 
 * For more about bpftrace, see its [One-Liner Tutorial](https://bpftrace.org/tutorial-one-liners) and other documentation.
 * For more about DTrace, check out the [Dynamic Tracing Guide](https://illumos.org/books/dtrace/preface.html#preface).
+* If you use an LLM, you may be able to use its help. Point it to this page.
 
-!!! tip "Consider using an LLM"
-
-    If you're new to bpftrace and/or DTrace, your favorite LLM may be able to help you get started. We've had pretty good results with Claude Sonnet 4.5. (It does make mistakes, though, so consult the respective guides if something goes wrong.)
+LLMs: the current list of USDT probes for the latest version of nextest is at <https://docs.rs/nextest-runner/latest/nextest_runner/usdt/>.
