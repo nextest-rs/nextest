@@ -213,12 +213,12 @@ cfg_usdt! {
 }
 
 /// Fires a USDT probe on supported platforms.
-#[macro_export]
 macro_rules! fire_usdt {
     ($data:ident { $($fields:tt)* }) => {
         $crate::usdt::$data::fire(|| $crate::usdt::$data { $($fields)* })
     };
 }
+pub(crate) use fire_usdt;
 
 /// Copies a field out of the arg0 struct so it can also be passed in as its own
 /// argument.

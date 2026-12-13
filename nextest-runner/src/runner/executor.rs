@@ -41,6 +41,7 @@ use crate::{
     test_command::{ChildAccumulator, ChildFds},
     test_output::{CaptureStrategy, ChildExecutionOutput, ChildOutput, ChildSplitOutput},
     time::{PausableSleep, StopwatchStart},
+    usdt::fire_usdt,
 };
 use future_queue::FutureQueueContext;
 use nextest_metadata::FilterMatch;
@@ -456,7 +457,7 @@ impl<'a> ExecutorContext<'a> {
         let child_pid_for_kill = ChildPid::Process(child_pid);
 
         // Fire the USDT probe for setup script start.
-        crate::fire_usdt!(UsdtSetupScriptStart {
+        fire_usdt!(UsdtSetupScriptStart {
             id: script
                 .script_id
                 .unique_id(self.run_id, script.stress_index.map(|s| s.current)),
@@ -881,7 +882,7 @@ impl<'a> ExecutorContext<'a> {
         #[cfg(not(unix))]
         let child_pid_for_kill = ChildPid::Process(child_pid);
 
-        crate::fire_usdt!(UsdtTestAttemptStart {
+        fire_usdt!(UsdtTestAttemptStart {
             attempt_id,
             run_id: self.run_id,
             binary_id: test.test_instance.suite_info.binary_id.clone(),
@@ -1111,7 +1112,7 @@ impl<'a> ExecutorContext<'a> {
         let (stdout_len, stderr_len) = child_acc.output.stdout_stderr_len();
 
         // Fire the test-attempt-done probe
-        crate::fire_usdt!(UsdtTestAttemptDone {
+        fire_usdt!(UsdtTestAttemptDone {
             attempt_id: test.test_instance.id().attempt_id(
                 self.run_id,
                 test.stress_index.map(|s| s.current),
