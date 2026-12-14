@@ -10,6 +10,10 @@
 
 - MSRV updated to Rust 1.91.
 
+## [0.15.1] - 2026-12-14
+
+This version was not published due to a release issue.
+
 ## [0.15.0] - 2026-08-04
 
 ### Added
@@ -334,6 +338,8 @@ This release is compatible with cargo-nextest 0.9.10 and later.
 
 - Initial version, with support for listing tests.
 
+<!-- next-url -->
+[0.15.1]: https://github.com/nextest-rs/nextest/releases/tag/nextest-metadata-0.15.1
 [0.15.0]: https://github.com/nextest-rs/nextest/releases/tag/nextest-metadata-0.15.0
 [0.14.1]: https://github.com/nextest-rs/nextest/releases/tag/nextest-metadata-0.14.1
 [0.14.0]: https://github.com/nextest-rs/nextest/releases/tag/nextest-metadata-0.14.0

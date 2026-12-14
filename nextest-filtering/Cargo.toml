@@ -49,3 +49,9 @@ test-strategy.workspace = true
 
 [lints]
 workspace = true
+
+[package.metadata.release]
+pre-release-replacements = [
+    { file = "CHANGELOG.md", search = "## Unreleased", replace = "## [{{version}}] - {{date}}", exactly = 1 },
+    { file = "CHANGELOG.md", search = "<!-- next-url -->", replace = "<!-- next-url -->\n[{{version}}]: https://github.com/nextest-rs/nextest/releases/tag/{{tag_name}}", exactly = 1 },
+]

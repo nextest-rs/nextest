@@ -13,13 +13,21 @@ The changelog follows the [Keep a Changelog](https://keepachangelog.com/) format
 
 ### Version Header
 
+Write new entries under an `## Unreleased` heading, and don't add a link for the version:
+
+```markdown
+## Unreleased
+```
+
+When the crate is released, `cargo release` replaces the heading with the version and the release date, and adds the version's link below the `<!-- next-url -->` marker at the bottom of the file. A release fails if the changelog has no `## Unreleased` heading, or more than one. This applies to cargo-nextest (`site/src/changelog.md`), nextest-filtering, and nextest-metadata.
+
+Released versions look like this:
+
 ```markdown
 ## [X.Y.Z] - YYYY-MM-DD
 ```
 
-- Version numbers are in brackets
-- Date is in ISO 8601 format (YYYY-MM-DD)
-- Each version must have a corresponding link at the bottom of the file.
+For a beta release such as `0.9.152-b.1`, `cargo release` gives the entry the beta's version. Before the final release, rename that heading back to `## Unreleased` and remove the beta's link.
 
 ## Section Organization
 

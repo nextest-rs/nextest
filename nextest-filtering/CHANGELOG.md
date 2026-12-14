@@ -237,6 +237,7 @@ For more information, see the changelog for [cargo-nextest 0.9.64](https://nexte
 
 Initial release.
 
+<!-- next-url -->
 [0.23.0]: https://github.com/nextest-rs/nextest/releases/tag/nextest-filtering-0.23.0
 [0.22.0]: https://github.com/nextest-rs/nextest/releases/tag/nextest-filtering-0.22.0
 [0.21.3]: https://github.com/nextest-rs/nextest/releases/tag/nextest-filtering-0.21.3
