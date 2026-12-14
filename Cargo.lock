@@ -2594,7 +2594,7 @@ dependencies = [
 
 [[package]]
 name = "nextest-metadata"
-version = "0.15.2"
+version = "0.15.3"
 dependencies = [
  "camino",
  "nextest-workspace-hack",
