@@ -226,10 +226,13 @@ pub(crate) enum Command {
     ///
     /// This command builds test binaries and queries them for the tests they contain.
     ///
-    /// Use --verbose to get more information about tests, including test binary paths and skipped
-    /// tests.
+    /// Use `--verbose` to get more information about tests, including test
+    /// binary paths and skipped tests.
     ///
-    /// Use --message-format json to get machine-readable output.
+    /// Use `--message-format json` to get machine-readable output. For a JSON
+    /// Schema of that output, run `cargo nextest self schema test-list`. (For
+    /// `--list-type binaries-only`, run `cargo nextest self schema
+    /// binary-list`).
     ///
     /// For more information, see <https://nexte.st/docs/listing>.
     List(Box<ListOpts>),

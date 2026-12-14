@@ -32,7 +32,11 @@ use nextest_metadata::{
     BinaryListSummary, BuildPlatform, BuildPlatformsSummary, FilterMatch, MismatchReason,
     NextestExitCode, TestCaseName, TestListSummary,
 };
-use nextest_runner::{config::core::NextestConfig, user_config::UserConfig};
+use nextest_runner::{
+    config::core::NextestConfig,
+    list::{BinaryList, TestList},
+    user_config::UserConfig,
+};
 use std::{
     borrow::Cow,
     collections::BTreeSet,
@@ -132,6 +136,8 @@ fn test_self_schema() {
     for (subcommand, expected) in [
         ("repo-config", NextestConfig::SCHEMA),
         ("user-config", UserConfig::SCHEMA),
+        ("test-list", TestList::SCHEMA),
+        ("binary-list", BinaryList::SCHEMA),
     ] {
         let output = CargoNextestCli::for_test(&env_info)
             .args(["self", "schema", subcommand])
