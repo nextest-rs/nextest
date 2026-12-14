@@ -3,7 +3,9 @@
 
 use camino::{Utf8Path, Utf8PathBuf};
 use miette::{Context, IntoDiagnostic, Result};
+use nextest_metadata::{BinaryListSummary, TestListSummary};
 use nextest_runner::{config::core::nextest_config_schema, user_config::user_config_schema};
+use schemars::{JsonSchema, generate::SchemaSettings};
 use std::fs;
 
 fn main() -> Result<()> {
@@ -23,6 +25,18 @@ fn main() -> Result<()> {
         "user-config.json",
         &user_config_schema(),
         "user config",
+    )?;
+    write_schema(
+        &schema_dir,
+        "test-list.json",
+        &output_schema_for::<TestListSummary>(),
+        "test list",
+    )?;
+    write_schema(
+        &schema_dir,
+        "binary-list.json",
+        &output_schema_for::<BinaryListSummary>(),
+        "binary list",
     )?;
 
     Ok(())
@@ -47,6 +61,14 @@ fn write_schema(
 
     println!("{schema_path}");
     Ok(())
+}
+
+fn output_schema_for<T: JsonSchema>() -> schemars::Schema {
+    SchemaSettings::draft2020_12()
+        // These are output schemas, so use `for_serialize`.
+        .for_serialize()
+        .into_generator()
+        .into_root_schema_for::<T>()
 }
 
 fn schema_dir() -> Utf8PathBuf {
