@@ -16,7 +16,7 @@ use std::{collections::BTreeSet, env, fmt, str::FromStr};
 /// keys here produce a warning rather than an error so that older nextest
 /// binaries can load configs written for newer ones.
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub struct ExperimentalConfig {
     /// Enables the record-replay-rerun feature: stores test run results on

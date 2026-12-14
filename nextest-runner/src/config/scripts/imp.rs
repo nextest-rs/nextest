@@ -4,7 +4,7 @@
 //! Setup scripts.
 
 use super::ScriptCommandEnvMap;
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 use crate::config::elements::slow_timeout_schema;
 use crate::{
     config::{
@@ -46,8 +46,8 @@ use swrite::{SWrite, swrite};
 
 /// Setup and wrapper scripts defined in nextest configuration.
 #[derive(Clone, Debug, Default, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(deny_unknown_fields))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "kebab-case")]
 pub struct ScriptConfig {
     // These maps are ordered because scripts are used in the order they're defined.
@@ -561,14 +561,11 @@ impl CompiledProfileScripts<FinalConfig> {
 
 /// The name of a configuration script.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, PartialOrd, Ord, serde::Serialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct ScriptId(
-    #[cfg_attr(
-        feature = "config-schema",
-        schemars(schema_with = "String::json_schema")
-    )]
-    pub ConfigIdentifier,
+    #[cfg_attr(feature = "json-schema", schemars(schema_with = "String::json_schema"))]
+    pub  ConfigIdentifier,
 );
 
 impl ScriptId {
@@ -631,8 +628,8 @@ impl ProfileScriptData {
 
 /// Deserialized form of profile-specific script configuration before compilation.
 #[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(deny_unknown_fields))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "kebab-case")]
 pub(in crate::config) struct DeserializedProfileScriptConfig {
     /// Host and/or target platforms these scripts apply to.
@@ -644,7 +641,7 @@ pub(in crate::config) struct DeserializedProfileScriptConfig {
     filter: Option<String>,
 
     /// Names of setup scripts to run (single name or array).
-    #[cfg_attr(feature = "config-schema", schemars(schema_with = "script_ids_schema"))]
+    #[cfg_attr(feature = "json-schema", schemars(schema_with = "script_ids_schema"))]
     #[serde(default, deserialize_with = "deserialize_script_ids")]
     setup: Vec<ScriptId>,
 
@@ -657,7 +654,7 @@ pub(in crate::config) struct DeserializedProfileScriptConfig {
     run_wrapper: Option<ScriptId>,
 }
 
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 fn script_ids_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
         "oneOf": [
@@ -674,8 +671,8 @@ fn script_ids_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Sch
 ///
 /// This is defined as a top-level element.
 #[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(deny_unknown_fields))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "kebab-case")]
 pub struct SetupScriptConfig {
     /// The command to run for this setup script.
@@ -733,7 +730,7 @@ impl SetupScriptSlowTimeout {
     };
 }
 
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 impl schemars::JsonSchema for SetupScriptSlowTimeout {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "SetupScriptSlowTimeout".into()
@@ -781,8 +778,8 @@ where
 
 /// JUnit XML output settings for a setup script.
 #[derive(Copy, Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(deny_unknown_fields))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "kebab-case")]
 pub struct SetupScriptJunitConfig {
     /// Whether to store this setup script's output on success in the JUnit XML
@@ -809,8 +806,8 @@ impl Default for SetupScriptJunitConfig {
 ///
 /// This is defined as a top-level element.
 #[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(deny_unknown_fields))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "kebab-case")]
 pub struct WrapperScriptConfig {
     /// The command to run as the wrapper.
@@ -823,8 +820,8 @@ pub struct WrapperScriptConfig {
 
 /// How a wrapper script composes with a configured target runner.
 #[derive(Clone, Debug, Default)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(rename_all = "kebab-case"))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(rename_all = "kebab-case"))]
 pub enum WrapperScriptTargetRunner {
     /// The target runner is ignored.
     #[default]
@@ -1061,7 +1058,7 @@ impl<'de> Deserialize<'de> for ScriptCommand {
     }
 }
 
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 impl schemars::JsonSchema for ScriptCommand {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "ScriptCommand".into()
@@ -1160,8 +1157,8 @@ impl<'de> serde::de::DeserializeSeed<'de> for CommandInnerSeed {
 ///
 /// If specified, the program is joined with the provided path.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(rename_all = "kebab-case"))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(rename_all = "kebab-case"))]
 pub enum ScriptCommandRelativeTo {
     /// Use the program path as-is, without joining.
     None,

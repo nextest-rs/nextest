@@ -11,7 +11,7 @@ use serde::{
     Deserialize, Deserializer,
     de::{MapAccess, SeqAccess, Visitor},
 };
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 use std::borrow::Cow;
 use std::{collections::BTreeSet, fmt, str::FromStr};
 
@@ -282,7 +282,7 @@ impl<'de> Deserialize<'de> for ExperimentalDeserialize {
     }
 }
 
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 impl schemars::JsonSchema for ExperimentalDeserialize {
     fn schema_name() -> Cow<'static, str> {
         "ExperimentalDeserialize".into()
@@ -676,7 +676,7 @@ impl<'de> Deserialize<'de> for NextestVersionDeserialize {
     }
 }
 
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 impl schemars::JsonSchema for NextestVersionDeserialize {
     fn schema_name() -> Cow<'static, str> {
         "NextestVersionDeserialize".into()

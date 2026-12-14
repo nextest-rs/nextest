@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 /// Skipped tests are not emitted by default to keep machine-readable output
 /// stable. This setting opts in to reporting some or all of them.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(test, derive(test_strategy::Arbitrary))]
 pub enum ReportSkipPolicy {

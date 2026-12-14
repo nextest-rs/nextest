@@ -31,8 +31,8 @@ pub const MAX_MAX_OUTPUT_SIZE: ByteSize = ByteSize::mib(256);
 /// and `enabled` here is true. The least-recently-used runs are evicted to
 /// keep within `max-records`, `max-total-size`, and `max-age`.
 #[derive(Clone, Debug, Default, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(deny_unknown_fields))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "kebab-case")]
 pub struct DeserializedRecordConfig {
     /// Whether to record test runs. Has no effect unless `[experimental]
@@ -47,18 +47,18 @@ pub struct DeserializedRecordConfig {
     /// Maximum combined size of all retained recordings before eviction (e.g.
     /// `"1GB"`).
     #[serde(default)]
-    #[cfg_attr(feature = "config-schema", schemars(with = "Option<String>"))]
+    #[cfg_attr(feature = "json-schema", schemars(with = "Option<String>"))]
     pub max_total_size: Option<ByteSize>,
 
     /// Maximum age of a recorded run before eviction (e.g. `"30d"`).
     #[serde(default, with = "humantime_serde")]
-    #[cfg_attr(feature = "config-schema", schemars(with = "Option<String>"))]
+    #[cfg_attr(feature = "json-schema", schemars(with = "Option<String>"))]
     pub max_age: Option<Duration>,
 
     /// Maximum size of a single captured stdout or stderr stream before
     /// truncation (e.g. `"10MB"`).
     #[serde(default)]
-    #[cfg_attr(feature = "config-schema", schemars(with = "Option<String>"))]
+    #[cfg_attr(feature = "json-schema", schemars(with = "Option<String>"))]
     pub max_output_size: Option<ByteSize>,
 }
 
@@ -94,8 +94,8 @@ pub struct DefaultRecordConfig {
 /// Each field has the same meaning as in the `[record]` table. Only the
 /// fields actually set here are substituted on matching platforms.
 #[derive(Clone, Debug, Default, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(deny_unknown_fields))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "kebab-case")]
 pub(in crate::user_config) struct DeserializedRecordOverrideData {
     /// Whether to record test runs. Has no effect unless `[experimental]
@@ -110,18 +110,18 @@ pub(in crate::user_config) struct DeserializedRecordOverrideData {
     /// Maximum combined size of all retained recordings before eviction (e.g.
     /// `"1GB"`).
     #[serde(default)]
-    #[cfg_attr(feature = "config-schema", schemars(with = "Option<String>"))]
+    #[cfg_attr(feature = "json-schema", schemars(with = "Option<String>"))]
     pub(in crate::user_config) max_total_size: Option<ByteSize>,
 
     /// Maximum age of a recorded run before eviction (e.g. `"30d"`).
     #[serde(default, with = "humantime_serde")]
-    #[cfg_attr(feature = "config-schema", schemars(with = "Option<String>"))]
+    #[cfg_attr(feature = "json-schema", schemars(with = "Option<String>"))]
     pub(in crate::user_config) max_age: Option<Duration>,
 
     /// Maximum size of a single captured stdout or stderr stream before
     /// truncation (e.g. `"10MB"`).
     #[serde(default)]
-    #[cfg_attr(feature = "config-schema", schemars(with = "Option<String>"))]
+    #[cfg_attr(feature = "json-schema", schemars(with = "Option<String>"))]
     pub(in crate::user_config) max_output_size: Option<ByteSize>,
 }
 

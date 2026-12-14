@@ -80,7 +80,7 @@ impl FromStr for TestGroup {
     }
 }
 
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 impl schemars::JsonSchema for TestGroup {
     fn inline_schema() -> bool {
         true
@@ -106,7 +106,7 @@ impl fmt::Display for TestGroup {
 
 /// Represents a custom test group.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, PartialOrd, Ord)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct CustomTestGroup(ConfigIdentifier);
 
 impl CustomTestGroup {
@@ -151,8 +151,8 @@ impl fmt::Display for CustomTestGroup {
 
 /// Configuration for a single test group.
 #[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(deny_unknown_fields))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "kebab-case")]
 pub struct TestGroupConfig {
     /// Maximum number of threads this test group may use concurrently.

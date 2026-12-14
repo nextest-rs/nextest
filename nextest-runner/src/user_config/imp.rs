@@ -186,8 +186,8 @@ impl UserConfigWarnings for DefaultUserConfigWarnings {
 /// See [_User configuration reference_](https://nexte.st/docs/user-config/reference)
 /// for details on each setting.
 #[derive(Clone, Debug, Default, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(deny_unknown_fields))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "kebab-case")]
 struct DeserializedUserConfig {
     /// Toggles for experimental, non-stable features.
@@ -210,8 +210,8 @@ struct DeserializedUserConfig {
 
 /// A single platform-specific override entry.
 #[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(deny_unknown_fields))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "kebab-case")]
 struct DeserializedOverride {
     /// Target-spec expression selecting which platforms this override applies
@@ -235,7 +235,7 @@ struct DeserializedOverride {
 /// fields are errors so that editors flag likely typos, while at runtime they
 /// are warnings so that older nextest binaries can load configs written for
 /// newer versions.
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 pub fn user_config_schema() -> schemars::Schema {
     let mut schema = schemars::schema_for!(DeserializedUserConfig);
     // This indicates to Tombi that nextest supports TOML 1.1.0.

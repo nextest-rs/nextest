@@ -61,7 +61,7 @@ impl RetryPolicy {
     }
 }
 
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 impl schemars::JsonSchema for RetryPolicy {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "RetryPolicy".into()
@@ -102,7 +102,7 @@ impl schemars::JsonSchema for RetryPolicy {
 
 /// Controls whether a flaky test is treated as a pass or a failure.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(test, derive(test_strategy::Arbitrary))]
 pub enum FlakyResult {

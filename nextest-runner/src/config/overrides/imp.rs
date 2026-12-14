@@ -1031,8 +1031,8 @@ pub(crate) enum FilterOrDefaultFilter {
 
 /// Deserialized form of profile overrides before compilation.
 #[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(deny_unknown_fields))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "kebab-case")]
 pub(in crate::config) struct DeserializedOverride {
     /// Host and/or target platforms this override applies to.
@@ -1098,8 +1098,8 @@ pub(in crate::config) struct DeserializedOverride {
 }
 
 #[derive(Copy, Clone, Debug, Default, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(deny_unknown_fields))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "kebab-case")]
 pub(in crate::config) struct DeserializedJunitOutput {
     /// Whether to store successful output for matching tests in the JUnit XML
@@ -1116,8 +1116,8 @@ pub(in crate::config) struct DeserializedJunitOutput {
 
 /// Deserialized form of benchmark-specific overrides.
 #[derive(Clone, Debug, Default, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(deny_unknown_fields))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "kebab-case")]
 pub(in crate::config) struct DeserializedOverrideBench {
     /// Slow timeout for matching benchmarks.
@@ -1134,7 +1134,7 @@ pub(in crate::config) struct PlatformStrings {
     pub(in crate::config) target: Option<String>,
 }
 
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 impl schemars::JsonSchema for PlatformStrings {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "PlatformStrings".into()

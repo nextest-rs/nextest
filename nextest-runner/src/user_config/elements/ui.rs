@@ -16,8 +16,8 @@ use target_spec::{Platform, TargetSpec};
 
 /// Display, progress, and pager settings.
 #[derive(Clone, Debug, Default, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(deny_unknown_fields))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "kebab-case")]
 pub(in crate::user_config) struct DeserializedUiConfig {
     /// Style of progress display shown during test runs.
@@ -91,8 +91,8 @@ pub(crate) struct DefaultUiConfig {
 /// Each field has the same meaning as in the `[ui]` table. Only the fields
 /// actually set here are substituted on matching platforms.
 #[derive(Clone, Debug, Default, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(deny_unknown_fields))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "kebab-case")]
 pub(in crate::user_config) struct DeserializedUiOverrideData {
     /// Style of progress display shown during test runs.
@@ -337,7 +337,7 @@ impl UiConfig {
 
 /// Style of progress display shown during test runs.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum UiShowProgress {
     /// Picks a display based on terminal capabilities: a progress bar in
@@ -375,7 +375,7 @@ impl From<UiShowProgress> for ShowProgress {
 
 /// When to send output through the pager.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum PaginateSetting {
     /// Pages output from supported commands when stdout is a terminal.
@@ -390,8 +390,8 @@ pub const BUILTIN_PAGER_NAME: &str = ":builtin";
 
 /// Settings for nextest's builtin pager (active when `pager = ":builtin"`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(deny_unknown_fields))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "kebab-case")]
 pub(in crate::user_config) struct DeserializedStreampagerConfig {
     /// How the builtin pager uses the alternate screen and when it exits.
@@ -455,7 +455,7 @@ impl StreampagerConfig {
 
 /// How the builtin pager uses the alternate screen and when it exits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum StreampagerInterface {
     /// Exits immediately if the output fits on one page; otherwise switches
@@ -471,7 +471,7 @@ pub enum StreampagerInterface {
 
 /// How long lines are wrapped in the builtin pager.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum StreampagerWrapping {
     /// Disables wrapping; long lines extend off-screen and can be scrolled
@@ -526,7 +526,7 @@ impl<'de> Deserialize<'de> for CommandNameAndArgs {
     }
 }
 
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 impl schemars::JsonSchema for CommandNameAndArgs {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "CommandNameAndArgs".into()
@@ -658,7 +658,7 @@ impl<'de> Deserialize<'de> for PagerSetting {
     }
 }
 
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 impl schemars::JsonSchema for PagerSetting {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "PagerSetting".into()

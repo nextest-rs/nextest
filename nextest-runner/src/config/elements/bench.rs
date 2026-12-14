@@ -41,8 +41,8 @@ impl DefaultBenchConfig {
 /// Each field, if set, replaces its non-`bench` counterpart for benchmark
 /// runs only.
 #[derive(Clone, Debug, Default, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(deny_unknown_fields))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "kebab-case")]
 pub(in crate::config) struct BenchConfig {
     /// Time after which benchmarks are considered slow, plus optional

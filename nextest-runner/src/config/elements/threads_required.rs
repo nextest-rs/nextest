@@ -89,7 +89,7 @@ impl<'de> Deserialize<'de> for ThreadsRequired {
     }
 }
 
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 impl schemars::JsonSchema for ThreadsRequired {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "ThreadsRequired".into()
