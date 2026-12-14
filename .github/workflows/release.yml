@@ -314,7 +314,7 @@ jobs:
           cd target/unsigned
           cp ../${{ matrix.build-target }}/release/cargo-nextest.exe .
           curl -LsSfO "https://github.com/nextest-rs/mukti/releases/download/verpatch-1.0.10/verpatch-bin-1.0.10.zip"
-          unzip verpatch-bin-1.0.10.zip
+          7z x verpatch-bin-1.0.10.zip
       - name: Add metadata to Windows binary
         if: endsWith(matrix.target, '-pc-windows-msvc')
         # Bash seems to screw up argument parsing for verpatch. We really should

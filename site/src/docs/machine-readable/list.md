@@ -26,7 +26,7 @@ If parsing output in Rust, use [nextest-metadata's `TestListSummary`](https://do
 
 ### JSON schemas
 
-<!-- md:version 0.9.153 -->
+<!-- md:version 0.9.154 -->
 
 JSON Schemas are available for test lists and binary lists. To obtain the schemas for your version of nextest, run:
 

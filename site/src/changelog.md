@@ -10,7 +10,7 @@ toc_depth: 1
 This page documents new features and bugfixes for cargo-nextest. Please see the [stability
 policy](https://nexte.st/docs/stability/) for how versioning works with cargo-nextest.
 
-## [0.9.153] - 2026-12-14
+## Unreleased
 
 ### Added
 
@@ -39,6 +39,10 @@ policy](https://nexte.st/docs/stability/) for how versioning works with cargo-ne
 [#3746]: https://github.com/nextest-rs/nextest/pull/3746
 [#3756]: https://github.com/nextest-rs/nextest/pull/3756
 [#3760]: https://github.com/nextest-rs/nextest/pull/3760
+
+## [0.9.153] - 2026-12-14
+
+This version was not published due to a release issue.
 
 ## [0.9.152] - 2026-11-13
 
