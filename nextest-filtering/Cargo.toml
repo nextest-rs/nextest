@@ -15,8 +15,6 @@ exclude.workspace = true
 [[bin]]
 name = "generate-expr-corpus"
 required-features = ["internal-testing"]
-# XXX: Why does cargo-readme need this?
-path = "src/bin/generate-expr-corpus.rs"
 
 [features]
 default = []

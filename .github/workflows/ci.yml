@@ -50,12 +50,18 @@ jobs:
         run: cargo xfmt --check
       - name: Generate JSON schemas
         run: cargo run --package nextest-runner --features json-schema --bin generate-schemas
-      - name: Install cargo readme
+      - name: Install just and cargo-sync-rdme
+        if: ${{ runner.os == 'Linux' }}
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: cargo-readme
-      - name: Run cargo readme
-        run: ./scripts/regenerate-readmes.sh
+          tool: just,cargo-sync-rdme
+      # Pin to a specific nightly for compatibility with cargo-sync-rdme.
+      - name: Install nightly toolchain for cargo-sync-rdme
+        if: ${{ runner.os == 'Linux' }}
+        run: rustup toolchain install nightly-2026-09-30 --profile minimal
+      - name: Regenerate READMEs
+        if: ${{ runner.os == 'Linux' }}
+        run: just generate-readmes
       - name: Check for differences
         run: git diff --exit-code
 
