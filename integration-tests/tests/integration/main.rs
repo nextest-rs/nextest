@@ -32,7 +32,14 @@ use nextest_metadata::{
     BinaryListSummary, BuildPlatform, BuildPlatformsSummary, FilterMatch, MismatchReason,
     NextestExitCode, TestCaseName, TestListSummary,
 };
-use std::{borrow::Cow, collections::BTreeSet, fs::File, io::Write, num::NonZero};
+use nextest_runner::{config::core::NextestConfig, user_config::UserConfig};
+use std::{
+    borrow::Cow,
+    collections::BTreeSet,
+    fs::{self, File},
+    io::Write,
+    num::NonZero,
+};
 use target_spec::{Platform, summaries::TargetFeaturesSummary};
 
 mod cargo_message_format;
@@ -115,6 +122,37 @@ fn test_version_info() {
         host_line.starts_with("host: "),
         "host line starts with 'host: ': {host_line}"
     );
+}
+
+#[test]
+fn test_self_schema() {
+    let env_info = set_env_vars_for_test();
+    let temp_dir = Utf8TempDir::new().expect("created a temp dir");
+
+    for (subcommand, expected) in [
+        ("repo-config", NextestConfig::SCHEMA),
+        ("user-config", UserConfig::SCHEMA),
+    ] {
+        let output = CargoNextestCli::for_test(&env_info)
+            .args(["self", "schema", subcommand])
+            .output();
+        assert_eq!(
+            output.stdout_as_str(),
+            expected,
+            "`self schema {subcommand}` prints the embedded schema",
+        );
+
+        let path = temp_dir.path().join(format!("{subcommand}.json"));
+        CargoNextestCli::for_test(&env_info)
+            .args(["self", "schema", subcommand, "--output", path.as_str()])
+            .output();
+        let written = fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("read the schema written to {path}: {err}"));
+        assert_eq!(
+            written, expected,
+            "`self schema {subcommand} --output` writes the embedded schema",
+        );
+    }
 }
 
 #[test]
