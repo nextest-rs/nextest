@@ -467,6 +467,7 @@ All profile-level settings can be overridden:
 - `junit.store-success-output`
 - `junit.store-failure-output`
 - `junit.report-skipped`
+- `junit.flaky-fail-status`
 
 ## Test group configuration
 

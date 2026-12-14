@@ -27,7 +27,7 @@ This page describes why nextest handles keyboard inputs, and how it works.
     these programs merely relay keypresses to the tty driver.
 
     For an introduction to terminals and tty drivers (`stty`), see WezTerm's [_What
-    is a Terminal?_](https://wezfurlong.org/wezterm/what-is-a-terminal.html). The
+    is a Terminal?_](https://wezterm.org/what-is-a-terminal.html). The
     rest of this page assumes you're familiar with these concepts.
 
 [^console-mode]: On Windows, the closest equivalent to the tty driver is the [**console
