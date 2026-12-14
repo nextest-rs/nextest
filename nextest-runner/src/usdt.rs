@@ -421,10 +421,14 @@ pub struct UsdtTestAttemptSlow {
     /// The nextest run ID, unique for each run.
     pub run_id: ReportUuid,
 
-    /// The binary ID. Also available as `arg2`.
+    /// The binary ID.
+    ///
+    /// Also available as `arg2`.
     pub binary_id: RustBinaryId,
 
-    /// The name of the test. Also available as `arg3`.
+    /// The name of the test.
+    ///
+    /// Also available as `arg3`.
     pub test_name: TestCaseName,
 
     /// The attempt number, starting at 1 and <= `total_attempts`.
