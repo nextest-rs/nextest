@@ -52,8 +52,8 @@ The “minimum supported cargo-nextest version” is **cargo-nextest 0.9.15**.
 For more about nextest-metadata’s stability policy, see the [Stability
 page](https://nexte.st/docs/stability/#nextest-metadata) on the nextest site.
 
-[`TestListSummary`]: https://docs.rs/nextest-metadata/0.15.0/nextest_metadata/test_list/struct.TestListSummary.html "struct nextest_metadata::test_list::TestListSummary"
-[`NextestExitCode`]: https://docs.rs/nextest-metadata/0.15.0/nextest_metadata/exit_codes/enum.NextestExitCode.html "enum nextest_metadata::exit_codes::NextestExitCode"
+[`TestListSummary`]: https://docs.rs/nextest-metadata/0.15.2/nextest_metadata/test_list/struct.TestListSummary.html "struct nextest_metadata::test_list::TestListSummary"
+[`NextestExitCode`]: https://docs.rs/nextest-metadata/0.15.2/nextest_metadata/exit_codes/enum.NextestExitCode.html "enum nextest_metadata::exit_codes::NextestExitCode"
 [schemars::JsonSchema]: https://docs.rs/schemars/1.2.3/schemars/trait.JsonSchema.html "trait schemars::JsonSchema"
 <!-- cargo-sync-rdme ]] -->
 

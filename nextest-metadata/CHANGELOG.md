@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix README.
+
 ## [0.15.2] - 2026-12-14
 
 ### Added
