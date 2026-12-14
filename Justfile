@@ -6,7 +6,8 @@ set positional-arguments
 help:
     just --list
 
-# Generate the JSON schemas for .config/nextest.toml and the user config file.
+# Generate the JSON schemas for .config/nextest.toml, the user config file, and the output of
+# `cargo nextest list`.
 generate-schemas:
     cargo run --package nextest-runner --features json-schema --bin generate-schemas
 

@@ -192,7 +192,7 @@ test-case.workspace = true
 tracing-subscriber.workspace = true
 
 [features]
-json-schema = ["dep:schemars"]
+json-schema = ["dep:schemars", "nextest-metadata/schemars1"]
 self-update = [
     "dep:byte-wrapper",
     "dep:self_update",

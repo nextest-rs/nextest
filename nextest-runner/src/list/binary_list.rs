@@ -52,6 +52,10 @@ pub struct BinaryList {
 }
 
 impl BinaryList {
+    /// The JSON schema for the output of `cargo nextest list --list-type
+    /// binaries-only --message-format json`.
+    pub const SCHEMA: &'static str = include_str!("../../jsonschemas/binary-list.json");
+
     /// Parses Cargo messages from the given `BufRead` and returns a list of test binaries.
     pub fn from_messages(
         reader: impl io::BufRead,
