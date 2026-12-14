@@ -38,7 +38,7 @@ pub enum MaxProgressRunning {
     Infinite,
 }
 
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 impl schemars::JsonSchema for MaxProgressRunning {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "MaxProgressRunning".into()

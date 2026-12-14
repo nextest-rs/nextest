@@ -192,7 +192,7 @@ test-case.workspace = true
 tracing-subscriber.workspace = true
 
 [features]
-config-schema = ["dep:schemars"]
+json-schema = ["dep:schemars"]
 self-update = [
     "dep:byte-wrapper",
     "dep:self_update",
@@ -214,7 +214,7 @@ experimental-tokio-console = [
 [[bin]]
 name = "generate-schemas"
 path = "src/bin/generate-schemas.rs"
-required-features = ["config-schema"]
+required-features = ["json-schema"]
 
 [lints]
 workspace = true

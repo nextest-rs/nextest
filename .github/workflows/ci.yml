@@ -48,8 +48,8 @@ jobs:
         run: cargo clippy --all-features --all-targets
       - name: Lint (rustfmt)
         run: cargo xfmt --check
-      - name: Generate config schemas
-        run: cargo run --package nextest-runner --features config-schema --bin generate-schemas
+      - name: Generate JSON schemas
+        run: cargo run --package nextest-runner --features json-schema --bin generate-schemas
       - name: Install cargo readme
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:

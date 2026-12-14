@@ -1496,13 +1496,13 @@ impl NextestConfigImpl {
 //       as some fields are preprocessed with default values.
 //       Thus, parts of the JSON Schema require customization.
 #[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(deny_unknown_fields))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct NextestConfigDeserialize {
     /// Configuration for the nextest store directory.
     #[cfg_attr(
-        feature = "config-schema",
+        feature = "json-schema",
         // NOTE: `store` in the JSON Schema should be optional, given the pre-deserialization logic.
         schemars(with = "Option<StoreConfigImpl>")
     )]
@@ -1540,7 +1540,7 @@ pub(crate) struct NextestConfigDeserialize {
     /// Test profiles, keyed by profile name.
     #[serde(rename = "profile")]
     #[cfg_attr(
-        feature = "config-schema",
+        feature = "json-schema",
         // NOTE: `profiles` in the JSON Schema should be optional, given the pre-deserialization logic.
         schemars(with = "Option<HashMap<String, CustomProfileImpl>>")
     )]
@@ -1584,7 +1584,7 @@ impl NextestConfigDeserialize {
 /// is the reason behind the various `schemars(deny_unknown_fields)` attributes
 /// and `additionalProperties: false` clauses in the custom `JsonSchema` impls
 /// across the config module.
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 pub fn nextest_config_schema() -> schemars::Schema {
     let mut schema = schemars::schema_for!(NextestConfigDeserialize);
     // This indicates to Tombi that nextest supports TOML 1.1.0.
@@ -1596,13 +1596,13 @@ pub fn nextest_config_schema() -> schemars::Schema {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(deny_unknown_fields))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "kebab-case")]
 struct StoreConfigImpl {
     /// Directory where nextest stores its data.
     #[cfg_attr(
-        feature = "config-schema",
+        feature = "json-schema",
         // NOTE: `dir` in the JSON Schema should be optional, given the pre-deserialization logic.
         schemars(with = "Option<String>")
     )]
@@ -1709,8 +1709,8 @@ impl DefaultProfileImpl {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "config-schema", schemars(deny_unknown_fields))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "kebab-case")]
 pub(in crate::config) struct CustomProfileImpl {
     /// The default set of tests run by `cargo nextest run`, as a filterset

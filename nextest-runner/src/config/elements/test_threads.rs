@@ -105,7 +105,7 @@ impl<'de> Deserialize<'de> for TestThreads {
     }
 }
 
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 impl schemars::JsonSchema for TestThreads {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "TestThreads".into()

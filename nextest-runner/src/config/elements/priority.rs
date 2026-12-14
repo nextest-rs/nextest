@@ -6,9 +6,9 @@ use serde::{Deserialize, Deserializer};
 
 /// A test priority between -100 and 100, inclusive. Higher values run sooner.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct TestPriority(
-    #[cfg_attr(feature = "config-schema", schemars(range(min = -100, max = 100)))] i8,
+    #[cfg_attr(feature = "json-schema", schemars(range(min = -100, max = 100)))] i8,
 );
 
 impl TestPriority {
