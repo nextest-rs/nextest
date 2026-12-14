@@ -28,6 +28,7 @@ use crate::{
         SignalInfoEvent,
     },
     time::StopwatchStart,
+    usdt::fire_usdt,
 };
 use chrono::Local;
 use debug_ignore::DebugIgnore;
@@ -328,7 +329,7 @@ where
                 }
                 None => (None, false, None),
             };
-        crate::fire_usdt!(UsdtRunStart {
+        fire_usdt!(UsdtRunStart {
             run_id: self.run_id,
             profile_name: self.profile_name.clone(),
             total_tests: test_list.test_count(),
@@ -378,7 +379,7 @@ where
                 completed,
             } => (*completed, None),
         };
-        crate::fire_usdt!(UsdtStressSubRunStart {
+        fire_usdt!(UsdtStressSubRunStart {
             stress_sub_run_id: progress.unique_id(self.run_id),
             run_id: self.run_id,
             profile_name: self.profile_name.clone(),
@@ -416,7 +417,7 @@ where
                 completed,
             } => (*completed - 1, None),
         };
-        crate::fire_usdt!(UsdtStressSubRunDone {
+        fire_usdt!(UsdtStressSubRunDone {
             stress_sub_run_id: progress.unique_id(self.run_id),
             run_id: self.run_id,
             profile_name: self.profile_name.clone(),
@@ -531,7 +532,7 @@ where
                 will_terminate,
             }) => {
                 // Fire the USDT probe for setup script slow.
-                crate::fire_usdt!(UsdtSetupScriptSlow {
+                fire_usdt!(UsdtSetupScriptSlow {
                     id: script_id.unique_id(self.run_id, stress_index.map(|s| s.current)),
                     run_id: self.run_id,
                     script_id: script_id.to_string(),
@@ -582,7 +583,7 @@ where
                     ChildExecutionOutputDescription::StartError(_) => (None, None),
                 };
 
-                crate::fire_usdt!(UsdtSetupScriptDone {
+                fire_usdt!(UsdtSetupScriptDone {
                     id: script_id.unique_id(self.run_id, stress_index.map(|s| s.current)),
                     run_id: self.run_id,
                     script_id: script_id.to_string(),
@@ -672,7 +673,7 @@ where
                 will_terminate,
             }) => {
                 // Fire the test-slow probe.
-                crate::fire_usdt!(UsdtTestAttemptSlow {
+                fire_usdt!(UsdtTestAttemptSlow {
                     attempt_id: test_instance.id().attempt_id(
                         self.run_id,
                         stress_index.map(|s| s.current),
@@ -1165,7 +1166,7 @@ where
             None => (None, None, None),
         };
 
-        crate::fire_usdt!(UsdtRunDone {
+        fire_usdt!(UsdtRunDone {
             run_id: self.run_id,
             profile_name: self.profile_name.clone(),
             total_tests: self.run_stats.initial_run_count,
