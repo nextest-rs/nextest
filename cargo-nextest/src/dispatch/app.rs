@@ -15,6 +15,7 @@ use super::{
 };
 use crate::{Result, output::OutputContext, reuse_build::ReuseBuildOpts};
 use clap::{Args, Subcommand};
+use nextest_runner::usdt::{self, UsdtStatus};
 
 /// A next-generation test runner for Rust.
 ///
@@ -56,8 +57,12 @@ impl CargoNextestApp {
         output: OutputContext,
         output_writer: &mut crate::output::OutputWriter,
     ) -> Result<i32> {
-        if let Err(err) = nextest_runner::usdt::register_probes() {
-            tracing::warn!("failed to register USDT probes: {}", err);
+        match usdt::register_probes() {
+            UsdtStatus::RegistrationFailed { error } => {
+                tracing::warn!("failed to register USDT probes: {error}");
+            }
+            UsdtStatus::Enabled | UsdtStatus::FeatureDisabled | UsdtStatus::PlatformUnsupported => {
+            }
         }
 
         match self.subcommand {

@@ -199,15 +199,26 @@ define_usdt_probes! {
 
 cfg_usdt! {
     enabled {
-        /// Register USDT probes on supported platforms.
-        pub fn register_probes() -> Result<(), usdt::Error> {
-            usdt::register_probes()
+        /// Registers USDT probes on supported platforms.
+        pub fn register_probes() -> UsdtStatus {
+            use crate::errors::DisplayErrorChain;
+
+            match usdt::register_probes() {
+                Ok(()) => UsdtStatus::Enabled,
+                Err(error) => UsdtStatus::RegistrationFailed {
+                    error: DisplayErrorChain::new(error).to_string(),
+                },
+            }
         }
     }
     disabled {
         /// No-op for unsupported platforms or when usdt feature is disabled.
-        pub fn register_probes() -> Result<(), std::convert::Infallible> {
-            Ok(())
+        pub fn register_probes() -> UsdtStatus {
+            if cfg!(feature = "usdt") {
+                UsdtStatus::PlatformUnsupported
+            } else {
+                UsdtStatus::FeatureDisabled
+            }
         }
     }
 }
@@ -219,6 +230,26 @@ macro_rules! fire_usdt {
     };
 }
 pub(crate) use fire_usdt;
+
+/// The return value of [`register_probes`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UsdtStatus {
+    /// The USDT probes are compiled in and registered.
+    Enabled,
+
+    /// The probes are compiled in, but registering them with the system failed.
+    RegistrationFailed {
+        /// The registration error and its causes, formatted for display.
+        error: String,
+    },
+
+    /// This build was compiled without the `usdt` feature.
+    FeatureDisabled,
+
+    /// The `usdt` feature is on, but the `usdt` crate doesn't support this
+    /// platform.
+    PlatformUnsupported,
+}
 
 /// Copies a field out of the arg0 struct so it can also be passed in as its own
 /// argument.
