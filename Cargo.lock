@@ -2597,6 +2597,7 @@ dependencies = [
  "camino",
  "nextest-workspace-hack",
  "proptest",
+ "schemars",
  "serde",
  "serde_json",
  "smol_str",
