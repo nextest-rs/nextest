@@ -161,6 +161,10 @@ fn test_argument_parsing() {
         "cargo nextest self schema user-config -o schema.json",
         "cargo nextest self schema user-config --output schema.json",
         "cargo nextest self schema user-config --output /path/to/schema.json",
+        "cargo nextest self schema test-list",
+        "cargo nextest self schema test-list -o schema.json",
+        "cargo nextest self schema binary-list",
+        "cargo nextest self schema binary-list -o schema.json",
         // ---
         // Bench command
         // ---
