@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.15.2] - 2026-12-14
 
 ### Added
 
@@ -339,6 +339,7 @@ This release is compatible with cargo-nextest 0.9.10 and later.
 - Initial version, with support for listing tests.
 
 <!-- next-url -->
+[0.15.2]: https://github.com/nextest-rs/nextest/releases/tag/nextest-metadata-0.15.2
 [0.15.1]: https://github.com/nextest-rs/nextest/releases/tag/nextest-metadata-0.15.1
 [0.15.0]: https://github.com/nextest-rs/nextest/releases/tag/nextest-metadata-0.15.0
 [0.14.1]: https://github.com/nextest-rs/nextest/releases/tag/nextest-metadata-0.14.1
