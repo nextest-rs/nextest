@@ -10,7 +10,7 @@ toc_depth: 1
 This page documents new features and bugfixes for cargo-nextest. Please see the [stability
 policy](https://nexte.st/docs/stability/) for how versioning works with cargo-nextest.
 
-## Unreleased
+## [0.9.153] - 2026-12-14
 
 ### Added
 
@@ -2511,6 +2511,7 @@ Supported in this initial release:
 - [JUnit support](https://nexte.st/book/junit.md) for integration with other test tooling
 
 <!-- next-url -->
+[0.9.153]: https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.153
 [0.9.152]: https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.152
 [0.9.151]: https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.151
 [0.9.150]: https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.150
