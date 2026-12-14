@@ -38,3 +38,7 @@ schemars1 = ["dep:schemars"]
 
 [lints]
 workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg=doc_cfg"]

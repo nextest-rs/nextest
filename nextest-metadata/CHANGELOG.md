@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- A new `schemars1` feature, which adds `JsonSchema` implementations for the test list and binary list types. The `PlatformSummary` fields accept any JSON value for now, but this will be tightened up in the future.
+
 ### Changed
 
 - MSRV updated to Rust 1.91.

@@ -10,6 +10,36 @@ toc_depth: 1
 This page documents new features and bugfixes for cargo-nextest. Please see the [stability
 policy](https://nexte.st/docs/stability/) for how versioning works with cargo-nextest.
 
+## [0.9.153] - 2026-12-13
+
+### Added
+
+- Nextest now provides [JSON Schemas](https://nexte.st/docs/machine-readable/list/#json-schemas) for [machine-readable test and binary lists](https://nexte.st/docs/machine-readable/list/). To get the schemas for your version of nextest, run `cargo nextest self schema test-list` or `cargo nextest self schema binary-list`. ([#3756], [#3760])
+
+### Changed
+
+- When [archiving](https://nexte.st/docs/ci-features/archiving/) paths in [`archive.include`](https://nexte.st/docs/ci-features/archiving/#adding-extra-files-to-an-archive), nextest now handles symbolic links differently. ([#3736])
+
+  - If a path listed in `archive.include` is a symbolic link to a directory, it is now dereferenced and archived. Previously, the path was skipped with a warning.
+  - If a path listed in `archive.include` is a dangling symbolic link, it is now reported according to `on-missing`. Previously, it was silently ignored, even with `on-missing = "error"`.
+  - Within an included directory, symbolic links to directories are now skipped with a warning. Previously, they were archived as empty directories. For example, on macOS with `split-debuginfo = "packed"`, archiving the target directory produced empty `.dSYM` directories, and if the archive was extracted into a target directory, subsequent Cargo builds in it failed.
+
+  Symbolic links to files are still deferenced while archiving.
+
+  Thanks [marcoabreu](https://github.com/marcoabreu) for your first contribution!
+
+### Fixed
+
+- When [querying live status](https://nexte.st/docs/reporting/#live-output) (for example, by pressing `t` or Ctrl-T), nextest now reports a test that doesn't respond. Previously, the count of missing responses was one too low, so a single missing response was never reported. Thanks [marcoabreu](https://github.com/marcoabreu)! ([#3735])
+- If a run is cancelled while a test is waiting to be retried, the progress bar no longer keeps showing a `DELAY` row for that test, and the running test count no longer includes it. Thanks [marcoabreu](https://github.com/marcoabreu)! ([#3735])
+- For the `run-start` and `run-done` [USDT probes](https://nexte.st/docs/integrations/usdt/), `arg1` is now the run ID (a UUID) as a plain string. Previously, it was unintentionally wrapped as `{"ok":"<run ID>"}`. ([#3746])
+
+[#3735]: https://github.com/nextest-rs/nextest/pull/3735
+[#3736]: https://github.com/nextest-rs/nextest/pull/3736
+[#3746]: https://github.com/nextest-rs/nextest/pull/3746
+[#3756]: https://github.com/nextest-rs/nextest/pull/3756
+[#3760]: https://github.com/nextest-rs/nextest/pull/3760
+
 ## [0.9.152] - 2026-11-13
 
 ### Added
@@ -2480,6 +2510,7 @@ Supported in this initial release:
 - [Test retries](https://nexte.st/book/retries.md) and flaky test detection
 - [JUnit support](https://nexte.st/book/junit.md) for integration with other test tooling
 
+[0.9.153]: https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.153
 [0.9.152]: https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.152
 [0.9.151]: https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.151
 [0.9.150]: https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.150

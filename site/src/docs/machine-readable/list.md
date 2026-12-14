@@ -24,7 +24,16 @@ Specify `--message-format json-pretty` for formatted output.
 
 If parsing output in Rust, use [nextest-metadata's `TestListSummary`](https://docs.rs/nextest-metadata/latest/nextest_metadata/struct.TestListSummary.html). This is the library nextest itself uses to generate output, and will always be in sync.
 
-A JSON schema is not currently available, but is planned to be.
+### JSON schemas
+
+<!-- md:version 0.9.153 -->
+
+JSON Schemas are available for test lists and binary lists. To obtain the schemas for your version of nextest, run:
+
+```
+cargo nextest self schema test-list
+cargo nextest self schema binary-list
+```
 
 ## Machine-readable binary lists
 

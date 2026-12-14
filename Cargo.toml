@@ -171,6 +171,9 @@ winnow = "1.0.4"
 xxhash-rust = { version = "0.8.18", features = ["xxh3", "xxh64"] }
 zstd = { version = "0.14.0", features = ["zstdmt"] }
 
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(doc_cfg)"] }
+
 [workspace.lints.clippy]
 format_push_string = "warn"
 ref_option = "warn"

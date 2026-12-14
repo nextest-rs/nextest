@@ -34,6 +34,10 @@ let test_list = command.exec().unwrap();
 println!("{:?}", test_list);
 ````
 
+## Features
+
+* `schemars1` adds [`JsonSchema`][schemars::JsonSchema] implementations for the test list and binary list types. *Not enabled by default.*
+
 ## Minimum supported Rust version (MSRV)
 
 The minimum supported Rust version is **Rust 1.91.**
@@ -50,6 +54,7 @@ page](https://nexte.st/docs/stability/#nextest-metadata) on the nextest site.
 
 [`TestListSummary`]: https://docs.rs/nextest-metadata/0.15.0/nextest_metadata/test_list/struct.TestListSummary.html "struct nextest_metadata::test_list::TestListSummary"
 [`NextestExitCode`]: https://docs.rs/nextest-metadata/0.15.0/nextest_metadata/exit_codes/enum.NextestExitCode.html "enum nextest_metadata::exit_codes::NextestExitCode"
+[schemars::JsonSchema]: https://docs.rs/schemars/1.2.3/schemars/trait.JsonSchema.html "trait schemars::JsonSchema"
 <!-- cargo-sync-rdme ]] -->
 
 ## Contributing
