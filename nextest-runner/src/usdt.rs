@@ -18,7 +18,7 @@
 
 use nextest_metadata::{RustBinaryId, TestCaseName};
 use quick_junit::ReportUuid;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 /// `cfg` expression for `usdt`.
 ///
@@ -63,6 +63,7 @@ macro_rules! define_usdt_probes {
         provider: $provider:tt;
         $(
             $probe:ident($data:ident) {
+                description: $description:literal,
                 args: { $($arg:ident: $arg_ty:ident),* $(,)? } $(,)?
             }
         )*
@@ -111,6 +112,31 @@ macro_rules! define_usdt_probes {
             };
         )*
 
+        /// The name of nextest's USDT provider.
+        pub const PROVIDER: &str = $provider;
+
+        /// The list of USDT probes defined by this version of nextest.
+        pub static PROBES: &[UsdtProbeInfo] = &[
+            $(
+                UsdtProbeInfo {
+                    rust_name: stringify!($probe),
+                    description: $description,
+                    data_type: stringify!($data),
+                    args: &[
+                        UsdtProbeArg {
+                            name: "data",
+                            kind: UsdtArgKind::Json,
+                        },
+                        $(
+                            UsdtProbeArg {
+                                name: stringify!($arg),
+                                kind: <$arg_ty as UsdtArgType>::KIND,
+                            },
+                        )*
+                    ],
+                },
+            )*
+        ];
     };
 }
 
@@ -118,6 +144,7 @@ define_usdt_probes! {
     provider: "nextest";
 
     test__attempt__start(UsdtTestAttemptStart) {
+        description: "Fires when a test attempt starts, after its process has been spawned.",
         args: {
             attempt_id: String,
             binary_id: String,
@@ -127,6 +154,7 @@ define_usdt_probes! {
     }
 
     test__attempt__done(UsdtTestAttemptDone) {
+        description: "Fires when a test attempt finishes.",
         args: {
             attempt_id: String,
             binary_id: String,
@@ -137,6 +165,7 @@ define_usdt_probes! {
     }
 
     test__attempt__slow(UsdtTestAttemptSlow) {
+        description: "Fires each time a running test attempt passes another slow-timeout period.",
         args: {
             attempt_id: String,
             binary_id: String,
@@ -146,6 +175,7 @@ define_usdt_probes! {
     }
 
     setup__script__start(UsdtSetupScriptStart) {
+        description: "Fires when a setup script starts, after its process has been spawned.",
         args: {
             id: String,
             script_id: String,
@@ -154,6 +184,7 @@ define_usdt_probes! {
     }
 
     setup__script__slow(UsdtSetupScriptSlow) {
+        description: "Fires each time a running setup script passes another slow-timeout period.",
         args: {
             id: String,
             script_id: String,
@@ -162,6 +193,7 @@ define_usdt_probes! {
     }
 
     setup__script__done(UsdtSetupScriptDone) {
+        description: "Fires when a setup script finishes.",
         args: {
             id: String,
             script_id: String,
@@ -171,18 +203,21 @@ define_usdt_probes! {
     }
 
     run__start(UsdtRunStart) {
+        description: "Fires when a test run starts.",
         args: {
             run_id: String,
         },
     }
 
     run__done(UsdtRunDone) {
+        description: "Fires when a test run finishes.",
         args: {
             run_id: String,
         },
     }
 
     stress__sub__run__start(UsdtStressSubRunStart) {
+        description: "Fires when one sub-run of a stress test run starts.",
         args: {
             stress_sub_run_id: String,
             stress_current: u32,
@@ -190,6 +225,7 @@ define_usdt_probes! {
     }
 
     stress__sub__run__done(UsdtStressSubRunDone) {
+        description: "Fires when one sub-run of a stress test run finishes.",
         args: {
             stress_sub_run_id: String,
             stress_current: u32,
@@ -249,6 +285,115 @@ pub enum UsdtStatus {
     /// The `usdt` feature is on, but the `usdt` crate doesn't support this
     /// platform.
     PlatformUnsupported,
+}
+
+/// Describes one of nextest's USDT probes.
+#[derive(Clone, Copy, Debug)]
+pub struct UsdtProbeInfo {
+    rust_name: &'static str,
+    description: &'static str,
+    data_type: &'static str,
+    args: &'static [UsdtProbeArg],
+}
+
+impl UsdtProbeInfo {
+    /// Returns the name of the probe.
+    pub fn name(&self) -> String {
+        // The `usdt` crate turns each double underscore in the Rust name into a
+        // hyphen, so `test__attempt__start` becomes `test-attempt-start`.
+        self.rust_name.replace("__", "-")
+    }
+
+    /// Returns a one-sentence description of when the probe fires.
+    pub fn description(&self) -> &'static str {
+        self.description
+    }
+
+    /// Returns the name of the struct that is JSON-encoded into `arg0`.
+    pub fn data_type(&self) -> &'static str {
+        self.data_type
+    }
+
+    /// Returns the probe's arguments in order.
+    ///
+    /// The first entry is `arg0`, the JSON-encoded data struct.
+    pub fn args(&self) -> &'static [UsdtProbeArg] {
+        self.args
+    }
+}
+
+/// Describes one argument of a USDT probe.
+#[derive(Clone, Copy, Debug)]
+pub struct UsdtProbeArg {
+    name: &'static str,
+    kind: UsdtArgKind,
+}
+
+impl UsdtProbeArg {
+    /// The name of the argument.
+    ///
+    /// This is also the name of the field it's copied from in the `arg0`
+    /// struct.
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Returns the kind of argument this is.
+    pub fn kind(&self) -> UsdtArgKind {
+        self.kind
+    }
+}
+
+/// How a USDT probe argument is passed to the tracer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UsdtArgKind {
+    /// As a NUL-terminated string.
+    String,
+
+    /// As an unsigned 32-bit integer.
+    U32,
+
+    /// As an unsigned 64-bit integer.
+    U64,
+
+    /// As a NUL-terminated string holding a JSON object of the form `{"ok":
+    /// <value>}` (or `{"err": "..."}` for a serialization error).
+    Json,
+}
+
+impl UsdtArgKind {
+    /// Returns the name shown in `cargo nextest self usdt-probes` output.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::String => "string",
+            Self::U32 => "u32",
+            Self::U64 => "u64",
+            Self::Json => "json",
+        }
+    }
+}
+
+impl Serialize for UsdtArgKind {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+/// Maps each type used in a probe signature to how usdt passes it to the tracer.
+trait UsdtArgType {
+    const KIND: UsdtArgKind;
+}
+
+impl UsdtArgType for String {
+    const KIND: UsdtArgKind = UsdtArgKind::String;
+}
+
+impl UsdtArgType for u32 {
+    const KIND: UsdtArgKind = UsdtArgKind::U32;
+}
+
+impl UsdtArgType for u64 {
+    const KIND: UsdtArgKind = UsdtArgKind::U64;
 }
 
 /// Copies a field out of the arg0 struct so it can also be passed in as its own
