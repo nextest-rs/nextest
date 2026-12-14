@@ -175,6 +175,15 @@ zstd = { version = "0.14.0", features = ["zstdmt"] }
 format_push_string = "warn"
 ref_option = "warn"
 
+[workspace.metadata.cargo-sync-rdme.badge.badges]
+license = true
+crates-io = true
+docs-rs = true
+rust-version = true
+
+[workspace.metadata.cargo-sync-rdme.rustdoc]
+cargo-args = ["--lib"]
+
 # make backtrace + color-eyre faster on debug builds
 [profile.dev.package.backtrace]
 opt-level = 3
