@@ -25,12 +25,16 @@ target-spec.workspace = true
 # Optional dependencies for proptest feature.
 proptest = { workspace = true, optional = true }
 
+# Optional dependencies for schemars feature.
+schemars = { workspace = true, optional = true }
+
 [dev-dependencies]
 test-case.workspace = true
 
 [features]
 default = []
 proptest1 = ["dep:proptest"]
+schemars1 = ["dep:schemars"]
 
 [lints]
 workspace = true
