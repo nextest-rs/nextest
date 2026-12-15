@@ -22,7 +22,7 @@ impl<'de> Deserialize<'de> for GlobalTimeout {
     }
 }
 
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 impl schemars::JsonSchema for GlobalTimeout {
     fn inline_schema() -> bool {
         true

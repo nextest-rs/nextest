@@ -47,7 +47,7 @@ impl MaxFail {
     }
 }
 
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 impl schemars::JsonSchema for MaxFail {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "MaxFail".into()
@@ -128,7 +128,7 @@ impl fmt::Display for MaxFail {
 
 /// Mode for terminating running tests when max-fail is exceeded.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum TerminateMode {
     /// Wait for running tests to complete naturally.

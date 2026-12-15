@@ -18,257 +18,449 @@
 
 use nextest_metadata::{RustBinaryId, TestCaseName};
 use quick_junit::ReportUuid;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
-/// Register USDT probes on supported platforms.
-#[cfg(all(
-    feature = "usdt",
-    any(
-        all(
-            target_arch = "x86_64",
-            any(target_os = "linux", target_os = "freebsd", target_os = "illumos")
-        ),
-        all(
-            target_arch = "aarch64",
-            any(target_os = "macos", target_os = "freebsd", target_os = "illumos")
-        )
-    )
-))]
-pub fn register_probes() -> Result<(), usdt::Error> {
-    usdt::register_probes()
+/// `cfg` expression for `usdt`.
+///
+/// This must match the target-specific usdt dependency in
+/// `nextest-runner/Cargo.toml`.
+///
+/// The `usdt` crate crashes on aarch64 Linux and fails to compile on x86_64
+/// macOS, so those are left out.
+macro_rules! cfg_usdt {
+    (enabled { $($enabled:tt)* } disabled { $($disabled:tt)* }) => {
+        cfg_if::cfg_if! {
+            if #[cfg(all(
+                feature = "usdt",
+                any(
+                    all(
+                        target_arch = "x86_64",
+                        any(target_os = "linux", target_os = "freebsd", target_os = "illumos")
+                    ),
+                    all(
+                        target_arch = "aarch64",
+                        any(target_os = "macos", target_os = "freebsd", target_os = "illumos")
+                    )
+                )
+            ))] {
+                $($enabled)*
+            } else {
+                $($disabled)*
+            }
+        }
+    };
 }
 
-/// No-op for unsupported platforms or when usdt feature is disabled.
-#[cfg(not(all(
-    feature = "usdt",
-    any(
-        all(
-            target_arch = "x86_64",
-            any(target_os = "linux", target_os = "freebsd", target_os = "illumos")
-        ),
-        all(
-            target_arch = "aarch64",
-            any(target_os = "macos", target_os = "freebsd", target_os = "illumos")
-        )
-    )
-)))]
-pub fn register_probes() -> Result<(), std::convert::Infallible> {
-    Ok(())
+/// Definition macro for USDT probes.
+///
+/// Due to a defect in the `usdt` crate, for now we capture argument types as
+/// `ident` rather than `ty`. As a result, argument types must be single names
+/// such as `String` or `u32`, and `&str` can't be used.
+///
+/// TODO: Submit a patch to `usdt` to fix this.
+macro_rules! define_usdt_probes {
+    (
+        provider: $provider:tt;
+        $(
+            $probe:ident($data:ident) {
+                description: $description:literal,
+                args: { $($arg:ident: $arg_ty:ident),* $(,)? } $(,)?
+            }
+        )*
+    ) => {
+        cfg_usdt! {
+            enabled {
+                #[usdt::provider(provider = $provider)]
+                mod usdt_probes {
+                    use crate::usdt::*;
+
+                    $(
+                        pub fn $probe(data: &$data, $($arg: $arg_ty),*) {}
+                    )*
+                }
+
+                $(
+                    impl $data {
+                        pub(crate) fn fire<F: FnOnce() -> Self>(make: F) {
+                            usdt_probes::$probe!(|| {
+                                let data = make();
+                                $(
+                                    let $arg = ToProbeArg::to_probe_arg(&data.$arg);
+                                )*
+                                (data, $($arg),*)
+                            })
+                        }
+                    }
+                )*
+            }
+            disabled {
+                $(
+                    impl $data {
+                        pub(crate) fn fire<F: FnOnce() -> Self>(_make: F) {}
+                    }
+                )*
+            }
+        }
+
+        // This checks each arg name against its data struct on every build,
+        // including builds where the provider above isn't compiled.
+        $(
+            const _: fn(&$data) = |data| {
+                $(
+                    let _ = ToProbeArg::to_probe_arg(&data.$arg);
+                )*
+            };
+        )*
+
+        /// The name of nextest's USDT provider.
+        pub const PROVIDER: &str = $provider;
+
+        /// The list of USDT probes defined by this version of nextest.
+        pub static PROBES: &[UsdtProbeInfo] = &[
+            $(
+                UsdtProbeInfo {
+                    rust_name: stringify!($probe),
+                    description: $description,
+                    data_type: stringify!($data),
+                    args: &[
+                        UsdtProbeArg {
+                            name: "data",
+                            kind: UsdtArgKind::Json,
+                        },
+                        $(
+                            UsdtProbeArg {
+                                name: stringify!($arg),
+                                kind: <$arg_ty as UsdtArgType>::KIND,
+                            },
+                        )*
+                    ],
+                },
+            )*
+        ];
+    };
 }
 
-#[cfg(all(
-    feature = "usdt",
-    any(
-        all(
-            target_arch = "x86_64",
-            any(target_os = "linux", target_os = "freebsd", target_os = "illumos")
-        ),
-        all(
-            target_arch = "aarch64",
-            any(target_os = "macos", target_os = "freebsd", target_os = "illumos")
-        )
-    )
-))]
-#[usdt::provider(provider = "nextest")]
-pub mod usdt_probes {
-    use crate::usdt::*;
+define_usdt_probes! {
+    provider: "nextest";
 
-    pub fn test__attempt__start(
-        attempt: &UsdtTestAttemptStart,
-        attempt_id: &str,
-        binary_id: &str,
-        test_name: &str,
-        pid: u32,
-    ) {
+    test__attempt__start(UsdtTestAttemptStart) {
+        description: "Fires when a test attempt starts, after its process has been spawned.",
+        args: {
+            attempt_id: String,
+            binary_id: String,
+            test_name: String,
+            pid: u32,
+        },
     }
-    pub fn test__attempt__done(
-        attempt: &UsdtTestAttemptDone,
-        attempt_id: &str,
-        binary_id: &str,
-        test_name: &str,
-        result: &str,
-        duration_nanos: u64,
-    ) {
+
+    test__attempt__done(UsdtTestAttemptDone) {
+        description: "Fires when a test attempt finishes.",
+        args: {
+            attempt_id: String,
+            binary_id: String,
+            test_name: String,
+            result: String,
+            duration_nanos: u64,
+        },
     }
-    pub fn test__attempt__slow(
-        slow: &UsdtTestAttemptSlow,
-        attempt_id: &str,
-        binary_id: &str,
-        test_name: &str,
-        elapsed_nanos: u64,
-    ) {
+
+    test__attempt__slow(UsdtTestAttemptSlow) {
+        description: "Fires each time a running test attempt passes another slow-timeout period.",
+        args: {
+            attempt_id: String,
+            binary_id: String,
+            test_name: String,
+            elapsed_nanos: u64,
+        },
     }
-    pub fn setup__script__start(
-        script: &UsdtSetupScriptStart,
-        id: &str,
-        script_id: &str,
-        pid: u32,
-    ) {
+
+    setup__script__start(UsdtSetupScriptStart) {
+        description: "Fires when a setup script starts, after its process has been spawned.",
+        args: {
+            id: String,
+            script_id: String,
+            pid: u32,
+        },
     }
-    pub fn setup__script__slow(
-        script: &UsdtSetupScriptSlow,
-        id: &str,
-        script_id: &str,
-        elapsed_nanos: u64,
-    ) {
+
+    setup__script__slow(UsdtSetupScriptSlow) {
+        description: "Fires each time a running setup script passes another slow-timeout period.",
+        args: {
+            id: String,
+            script_id: String,
+            elapsed_nanos: u64,
+        },
     }
-    pub fn setup__script__done(
-        script: &UsdtSetupScriptDone,
-        id: &str,
-        script_id: &str,
-        result: &str,
-        duration_nanos: u64,
-    ) {
+
+    setup__script__done(UsdtSetupScriptDone) {
+        description: "Fires when a setup script finishes.",
+        args: {
+            id: String,
+            script_id: String,
+            result: String,
+            duration_nanos: u64,
+        },
     }
-    pub fn run__start(run: &UsdtRunStart, run_id: ReportUuid) {}
-    pub fn run__done(run: &UsdtRunDone, run_id: ReportUuid) {}
-    pub fn stress__sub__run__start(
-        sub_run: &UsdtStressSubRunStart,
-        stress_sub_run_id: &str,
-        stress_current: u32,
-    ) {
+
+    run__start(UsdtRunStart) {
+        description: "Fires when a test run starts.",
+        args: {
+            run_id: String,
+        },
     }
-    pub fn stress__sub__run__done(
-        sub_run: &UsdtStressSubRunDone,
-        stress_sub_run_id: &str,
-        stress_current: u32,
-    ) {
+
+    run__done(UsdtRunDone) {
+        description: "Fires when a test run finishes.",
+        args: {
+            run_id: String,
+        },
+    }
+
+    stress__sub__run__start(UsdtStressSubRunStart) {
+        description: "Fires when one sub-run of a stress test run starts.",
+        args: {
+            stress_sub_run_id: String,
+            stress_current: u32,
+        },
+    }
+
+    stress__sub__run__done(UsdtStressSubRunDone) {
+        description: "Fires when one sub-run of a stress test run finishes.",
+        args: {
+            stress_sub_run_id: String,
+            stress_current: u32,
+        },
+    }
+}
+
+cfg_usdt! {
+    enabled {
+        /// Registers USDT probes on supported platforms.
+        pub fn register_probes() -> UsdtStatus {
+            use crate::errors::DisplayErrorChain;
+
+            match usdt::register_probes() {
+                Ok(()) => UsdtStatus::Enabled,
+                Err(error) => UsdtStatus::RegistrationFailed {
+                    error: DisplayErrorChain::new(error).to_string(),
+                },
+            }
+        }
+    }
+    disabled {
+        /// No-op for unsupported platforms or when usdt feature is disabled.
+        pub fn register_probes() -> UsdtStatus {
+            if cfg!(feature = "usdt") {
+                UsdtStatus::PlatformUnsupported
+            } else {
+                UsdtStatus::FeatureDisabled
+            }
+        }
     }
 }
 
 /// Fires a USDT probe on supported platforms.
-#[cfg(all(
-    feature = "usdt",
-    any(
-        all(
-            target_arch = "x86_64",
-            any(target_os = "linux", target_os = "freebsd", target_os = "illumos")
-        ),
-        all(
-            target_arch = "aarch64",
-            any(target_os = "macos", target_os = "freebsd", target_os = "illumos")
-        )
-    )
-))]
-#[macro_export]
 macro_rules! fire_usdt {
-    (UsdtTestAttemptStart { $($tt:tt)* }) => {{
-        $crate::usdt::usdt_probes::test__attempt__start!(|| {
-            let probe = $crate::usdt::UsdtTestAttemptStart { $($tt)* };
-            let attempt_id = probe.attempt_id.clone();
-            let binary_id = probe.binary_id.to_string();
-            let test_name = probe.test_name.clone();
-            let pid = probe.pid;
-            (probe, attempt_id, binary_id, test_name, pid)
-        })
-    }};
-    (UsdtTestAttemptDone { $($tt:tt)* }) => {{
-        $crate::usdt::usdt_probes::test__attempt__done!(|| {
-            let probe = $crate::usdt::UsdtTestAttemptDone { $($tt)* };
-            let attempt_id = probe.attempt_id.clone();
-            let binary_id = probe.binary_id.to_string();
-            let test_name = probe.test_name.clone();
-            let result = probe.result;
-            let duration_nanos = probe.duration_nanos;
-            (
-                probe,
-                attempt_id,
-                binary_id,
-                test_name,
-                result,
-                duration_nanos,
-            )
-        })
-    }};
-    (UsdtTestAttemptSlow { $($tt:tt)* }) => {{
-        $crate::usdt::usdt_probes::test__attempt__slow!(|| {
-            let probe = $crate::usdt::UsdtTestAttemptSlow { $($tt)* };
-            let attempt_id = probe.attempt_id.clone();
-            let binary_id = probe.binary_id.to_string();
-            let test_name = probe.test_name.clone();
-            let elapsed_nanos = probe.elapsed_nanos;
-            (probe, attempt_id, binary_id, test_name, elapsed_nanos)
-        })
-    }};
-    (UsdtSetupScriptStart { $($tt:tt)* }) => {{
-        $crate::usdt::usdt_probes::setup__script__start!(|| {
-            let probe = $crate::usdt::UsdtSetupScriptStart { $($tt)* };
-            let id = probe.id.clone();
-            let script_id = probe.script_id.clone();
-            let pid = probe.pid;
-            (probe, id, script_id, pid)
-        })
-    }};
-    (UsdtSetupScriptSlow { $($tt:tt)* }) => {{
-        $crate::usdt::usdt_probes::setup__script__slow!(|| {
-            let probe = $crate::usdt::UsdtSetupScriptSlow { $($tt)* };
-            let id = probe.id.clone();
-            let script_id = probe.script_id.clone();
-            let elapsed_nanos = probe.elapsed_nanos;
-            (probe, id, script_id, elapsed_nanos)
-        })
-    }};
-    (UsdtSetupScriptDone { $($tt:tt)* }) => {{
-        $crate::usdt::usdt_probes::setup__script__done!(|| {
-            let probe = $crate::usdt::UsdtSetupScriptDone { $($tt)* };
-            let id = probe.id.clone();
-            let script_id = probe.script_id.clone();
-            let result = probe.result;
-            let duration_nanos = probe.duration_nanos;
-            (probe, id, script_id, result, duration_nanos)
-        })
-    }};
-    (UsdtRunStart { $($tt:tt)* }) => {{
-        $crate::usdt::usdt_probes::run__start!(|| {
-            let probe = $crate::usdt::UsdtRunStart { $($tt)* };
-            let run_id = probe.run_id;
-            (probe, run_id)
-        })
-    }};
-    (UsdtRunDone { $($tt:tt)* }) => {{
-        $crate::usdt::usdt_probes::run__done!(|| {
-            let probe = $crate::usdt::UsdtRunDone { $($tt)* };
-            let run_id = probe.run_id;
-            (probe, run_id)
-        })
-    }};
-    (UsdtStressSubRunStart { $($tt:tt)* }) => {{
-        $crate::usdt::usdt_probes::stress__sub__run__start!(|| {
-            let probe = $crate::usdt::UsdtStressSubRunStart { $($tt)* };
-            let stress_sub_run_id = probe.stress_sub_run_id.clone();
-            let stress_current = probe.stress_current;
-            (probe, stress_sub_run_id, stress_current)
-        })
-    }};
-    (UsdtStressSubRunDone { $($tt:tt)* }) => {{
-        $crate::usdt::usdt_probes::stress__sub__run__done!(|| {
-            let probe = $crate::usdt::UsdtStressSubRunDone { $($tt)* };
-            let stress_sub_run_id = probe.stress_sub_run_id.clone();
-            let stress_current = probe.stress_current;
-            (probe, stress_sub_run_id, stress_current)
-        })
-    }};
+    ($data:ident { $($fields:tt)* }) => {
+        $crate::usdt::$data::fire(|| $crate::usdt::$data { $($fields)* })
+    };
+}
+pub(crate) use fire_usdt;
+
+/// The return value of [`register_probes`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UsdtStatus {
+    /// The USDT probes are compiled in and registered.
+    Enabled,
+
+    /// The probes are compiled in, but registering them with the system failed.
+    RegistrationFailed {
+        /// The registration error and its causes, formatted for display.
+        error: String,
+    },
+
+    /// This build was compiled without the `usdt` feature.
+    FeatureDisabled,
+
+    /// The `usdt` feature is on, but the `usdt` crate doesn't support this
+    /// platform.
+    PlatformUnsupported,
 }
 
-/// No-op version of fire_usdt for unsupported platforms or when usdt is disabled.
-#[cfg(not(all(
-    feature = "usdt",
-    any(
-        all(
-            target_arch = "x86_64",
-            any(target_os = "linux", target_os = "freebsd", target_os = "illumos")
-        ),
-        all(
-            target_arch = "aarch64",
-            any(target_os = "macos", target_os = "freebsd", target_os = "illumos")
-        )
-    )
-)))]
-#[macro_export]
-macro_rules! fire_usdt {
-    ($($tt:tt)*) => {
-        let _ = $crate::usdt::$($tt)*;
-    };
+/// Describes one of nextest's USDT probes.
+#[derive(Clone, Copy, Debug)]
+pub struct UsdtProbeInfo {
+    rust_name: &'static str,
+    description: &'static str,
+    data_type: &'static str,
+    args: &'static [UsdtProbeArg],
+}
+
+impl UsdtProbeInfo {
+    /// Returns the name of the probe.
+    pub fn name(&self) -> String {
+        // The `usdt` crate turns each double underscore in the Rust name into a
+        // hyphen, so `test__attempt__start` becomes `test-attempt-start`.
+        self.rust_name.replace("__", "-")
+    }
+
+    /// Returns a one-sentence description of when the probe fires.
+    pub fn description(&self) -> &'static str {
+        self.description
+    }
+
+    /// Returns the name of the struct that is JSON-encoded into `arg0`.
+    pub fn data_type(&self) -> &'static str {
+        self.data_type
+    }
+
+    /// Returns the probe's arguments in order.
+    ///
+    /// The first entry is `arg0`, the JSON-encoded data struct.
+    pub fn args(&self) -> &'static [UsdtProbeArg] {
+        self.args
+    }
+}
+
+/// Describes one argument of a USDT probe.
+#[derive(Clone, Copy, Debug)]
+pub struct UsdtProbeArg {
+    name: &'static str,
+    kind: UsdtArgKind,
+}
+
+impl UsdtProbeArg {
+    /// The name of the argument.
+    ///
+    /// This is also the name of the field it's copied from in the `arg0`
+    /// struct.
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Returns the kind of argument this is.
+    pub fn kind(&self) -> UsdtArgKind {
+        self.kind
+    }
+}
+
+/// How a USDT probe argument is passed to the tracer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UsdtArgKind {
+    /// As a NUL-terminated string.
+    String,
+
+    /// As an unsigned 32-bit integer.
+    U32,
+
+    /// As an unsigned 64-bit integer.
+    U64,
+
+    /// As a NUL-terminated string holding a JSON object of the form `{"ok":
+    /// <value>}` (or `{"err": "..."}` for a serialization error).
+    Json,
+}
+
+impl UsdtArgKind {
+    /// Returns the name shown in `cargo nextest self usdt-probes` output.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::String => "string",
+            Self::U32 => "u32",
+            Self::U64 => "u64",
+            Self::Json => "json",
+        }
+    }
+}
+
+impl Serialize for UsdtArgKind {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+/// Maps each type used in a probe signature to how usdt passes it to the tracer.
+trait UsdtArgType {
+    const KIND: UsdtArgKind;
+}
+
+impl UsdtArgType for String {
+    const KIND: UsdtArgKind = UsdtArgKind::String;
+}
+
+impl UsdtArgType for u32 {
+    const KIND: UsdtArgKind = UsdtArgKind::U32;
+}
+
+impl UsdtArgType for u64 {
+    const KIND: UsdtArgKind = UsdtArgKind::U64;
+}
+
+/// Copies a field out of the arg0 struct so it can also be passed in as its own
+/// argument.
+///
+/// The probe closure has to return owned values, since it also returns the
+/// struct itself.
+trait ToProbeArg {
+    type Arg;
+
+    fn to_probe_arg(&self) -> Self::Arg;
+}
+
+impl ToProbeArg for String {
+    type Arg = String;
+
+    fn to_probe_arg(&self) -> String {
+        self.clone()
+    }
+}
+
+impl ToProbeArg for RustBinaryId {
+    type Arg = String;
+
+    fn to_probe_arg(&self) -> String {
+        self.as_str().to_owned()
+    }
+}
+
+impl ToProbeArg for TestCaseName {
+    type Arg = TestCaseName;
+
+    fn to_probe_arg(&self) -> TestCaseName {
+        self.clone()
+    }
+}
+
+impl ToProbeArg for &'static str {
+    type Arg = &'static str;
+
+    fn to_probe_arg(&self) -> &'static str {
+        self
+    }
+}
+
+impl ToProbeArg for u32 {
+    type Arg = u32;
+
+    fn to_probe_arg(&self) -> u32 {
+        *self
+    }
+}
+
+impl ToProbeArg for u64 {
+    type Arg = u64;
+
+    fn to_probe_arg(&self) -> u64 {
+        *self
+    }
+}
+
+impl ToProbeArg for ReportUuid {
+    type Arg = String;
+
+    fn to_probe_arg(&self) -> String {
+        self.to_string()
+    }
 }
 
 /// Data associated with the `test-attempt-start` probe.
@@ -405,10 +597,14 @@ pub struct UsdtTestAttemptSlow {
     /// The nextest run ID, unique for each run.
     pub run_id: ReportUuid,
 
-    /// The binary ID. Also available as `arg2`.
+    /// The binary ID.
+    ///
+    /// Also available as `arg2`.
     pub binary_id: RustBinaryId,
 
-    /// The name of the test. Also available as `arg3`.
+    /// The name of the test.
+    ///
+    /// Also available as `arg3`.
     pub test_name: TestCaseName,
 
     /// The attempt number, starting at 1 and <= `total_attempts`.

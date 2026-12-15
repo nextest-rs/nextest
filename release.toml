@@ -6,3 +6,4 @@ tag-message = "[{{crate_name}}] version {{version}}"
 tag-name = "{{prefix}}{{version}}"
 publish = false
 dependent-version = "upgrade"
+pre-release-hook = ["just", "generate-readmes", "--allow-dirty"]

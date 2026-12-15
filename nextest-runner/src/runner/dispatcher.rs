@@ -28,6 +28,7 @@ use crate::{
         SignalInfoEvent,
     },
     time::StopwatchStart,
+    usdt::fire_usdt,
 };
 use chrono::Local;
 use debug_ignore::DebugIgnore;
@@ -271,49 +272,9 @@ where
                     let total = self
                         .broadcast_request(RunUnitRequest::Query(RunUnitQuery::GetInfo(sender)));
 
-                    let mut index = 0;
-
                     self.info_started(total);
                     debug!(expected = total, "waiting for info responses");
-
-                    loop {
-                        // Don't wait too long for tasks to respond, to avoid a
-                        // hung unit task.
-                        let sleep = tokio::time::sleep(Duration::from_millis(100));
-                        tokio::select! {
-                            res = receiver.recv() => {
-                                if let Some(info) = res {
-                                    debug!(
-                                        index,
-                                        expected = total,
-                                        remaining = total.saturating_sub(index + 1),
-                                        sender_strong_count = receiver.sender_strong_count(),
-                                        "received info response",
-                                    );
-
-                                    self.info_response(
-                                        index,
-                                        total,
-                                        info,
-                                    );
-                                    index += 1;
-                                } else {
-                                    // All senders have been dropped.
-                                    break;
-                                }
-                            }
-                            _ = sleep => {
-                                debug!(
-                                    remaining = total.saturating_sub(index + 1),
-                                    sender_strong_count = receiver.sender_strong_count(),
-                                    "timeout waiting for tests to stop, ignoring",
-                                );
-                                break;
-                            }
-                        };
-                    }
-
-                    self.info_finished(total.saturating_sub(index + 1));
+                    self.collect_info_responses(&mut receiver, total).await;
                 }
                 HandleEventResponse::Cancel(cancel) => {
                     // A cancellation notice was received.
@@ -368,7 +329,7 @@ where
                 }
                 None => (None, false, None),
             };
-        crate::fire_usdt!(UsdtRunStart {
+        fire_usdt!(UsdtRunStart {
             run_id: self.run_id,
             profile_name: self.profile_name.clone(),
             total_tests: test_list.test_count(),
@@ -418,7 +379,7 @@ where
                 completed,
             } => (*completed, None),
         };
-        crate::fire_usdt!(UsdtStressSubRunStart {
+        fire_usdt!(UsdtStressSubRunStart {
             stress_sub_run_id: progress.unique_id(self.run_id),
             run_id: self.run_id,
             profile_name: self.profile_name.clone(),
@@ -456,7 +417,7 @@ where
                 completed,
             } => (*completed - 1, None),
         };
-        crate::fire_usdt!(UsdtStressSubRunDone {
+        fire_usdt!(UsdtStressSubRunDone {
             stress_sub_run_id: progress.unique_id(self.run_id),
             run_id: self.run_id,
             profile_name: self.profile_name.clone(),
@@ -571,7 +532,7 @@ where
                 will_terminate,
             }) => {
                 // Fire the USDT probe for setup script slow.
-                crate::fire_usdt!(UsdtSetupScriptSlow {
+                fire_usdt!(UsdtSetupScriptSlow {
                     id: script_id.unique_id(self.run_id, stress_index.map(|s| s.current)),
                     run_id: self.run_id,
                     script_id: script_id.to_string(),
@@ -622,7 +583,7 @@ where
                     ChildExecutionOutputDescription::StartError(_) => (None, None),
                 };
 
-                crate::fire_usdt!(UsdtSetupScriptDone {
+                fire_usdt!(UsdtSetupScriptDone {
                     id: script_id.unique_id(self.run_id, stress_index.map(|s| s.current)),
                     run_id: self.run_id,
                     script_id: script_id.to_string(),
@@ -712,7 +673,7 @@ where
                 will_terminate,
             }) => {
                 // Fire the test-slow probe.
-                crate::fire_usdt!(UsdtTestAttemptSlow {
+                fire_usdt!(UsdtTestAttemptSlow {
                     attempt_id: test_instance.id().attempt_id(
                         self.run_id,
                         stress_index.map(|s| s.current),
@@ -764,7 +725,9 @@ where
             }) => {
                 if self.run_stats.cancel_reason.is_some() {
                     // The run has been cancelled: don't send a message over the tx and don't start
-                    // any new units.
+                    // any new units. The unit exits without sending a Finished
+                    // event, so stop tracking it here.
+                    self.running_tests.remove(test_instance.id());
                     return HandleEventResponse::None;
                 }
 
@@ -1051,6 +1014,56 @@ where
         }
     }
 
+    /// Forwards info responses to the reporter until all `total` expected
+    /// responses have arrived, all senders are dropped, or a unit is too slow to
+    /// respond, then reports how many responses are missing.
+    async fn collect_info_responses(
+        &mut self,
+        receiver: &mut UnboundedReceiver<InfoResponse<'a>>,
+        total: usize,
+    ) {
+        let mut index = 0;
+
+        loop {
+            // Don't wait too long for tasks to respond, to avoid a
+            // hung unit task.
+            let sleep = tokio::time::sleep(Duration::from_millis(100));
+            tokio::select! {
+                res = receiver.recv() => {
+                    if let Some(info) = res {
+                        debug!(
+                            index,
+                            expected = total,
+                            remaining = total.saturating_sub(index + 1),
+                            sender_strong_count = receiver.sender_strong_count(),
+                            "received info response",
+                        );
+
+                        self.info_response(
+                            index,
+                            total,
+                            info,
+                        );
+                        index += 1;
+                    } else {
+                        // All senders have been dropped.
+                        break;
+                    }
+                }
+                _ = sleep => {
+                    debug!(
+                        remaining = total.saturating_sub(index),
+                        sender_strong_count = receiver.sender_strong_count(),
+                        "timeout waiting for tests to stop, ignoring",
+                    );
+                    break;
+                }
+            };
+        }
+
+        self.info_finished(total.saturating_sub(index));
+    }
+
     fn info_started(&mut self, total: usize) {
         self.basic_callback(TestEventKind::InfoStarted {
             // Due to a race between units exiting and the info request being
@@ -1153,7 +1166,7 @@ where
             None => (None, None, None),
         };
 
-        crate::fire_usdt!(UsdtRunDone {
+        fire_usdt!(UsdtRunDone {
             run_id: self.run_id,
             profile_name: self.profile_name.clone(),
             total_tests: self.run_stats.initial_run_count,
@@ -1587,8 +1600,169 @@ impl SignalCount {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reporter::events::{RunFailureStep, RunStatsFailureKind};
+    use crate::{
+        cargo_config::EnvironmentMap,
+        list::{
+            TestList,
+            test_helpers::{make_test_artifact, simple_build_meta, simple_ecx},
+        },
+        reporter::{
+            events::{RetryData, RunFailureStep, RunStatsFailureKind, TestInfoResponse, UnitState},
+            test_helpers::global_slot_assignment,
+        },
+        run_mode::NextestRunMode,
+        test_filter::{FilterBound, RunIgnored, TestFilter, TestFilterPatterns},
+        test_output::{ChildExecutionOutput, ChildOutput, ChildSplitOutput},
+    };
+    use camino::Utf8PathBuf;
+    use nextest_metadata::{RustBinaryId, TestCaseName};
     use std::{num::NonZero, sync::Mutex};
+
+    fn info_test_response<'a>(
+        binary_id: &'a RustBinaryId,
+        test_name: &'a TestCaseName,
+    ) -> InfoResponse<'a> {
+        InfoResponse::Test(TestInfoResponse {
+            stress_index: None,
+            test_instance: TestInstanceId {
+                binary_id,
+                test_name,
+            },
+            retry_data: RetryData {
+                attempt: 1,
+                total_attempts: 1,
+            },
+            state: UnitState::Running {
+                pid: 1,
+                time_taken: Duration::ZERO,
+                slow_after: None,
+            },
+            output: ChildExecutionOutput::Output {
+                result: None,
+                output: ChildOutput::Split(ChildSplitOutput {
+                    stdout: None,
+                    stderr: None,
+                }),
+                errors: None,
+            }
+            .into(),
+        })
+    }
+
+    /// Returns the `missing` count of the `InfoFinished` event that follows
+    /// `responses` info responses out of `total` expected, along with the
+    /// number of `InfoResponse` events forwarded to the reporter.
+    ///
+    /// If `drop_sender` is false, the sender is kept alive, so the dispatcher
+    /// gives up on the missing responses via its timeout.
+    async fn info_finished_missing(
+        total: usize,
+        responses: usize,
+        drop_sender: bool,
+    ) -> (usize, usize) {
+        let binary_id = RustBinaryId::new("my-binary");
+        let test_name = TestCaseName::new("my_test");
+        let events = Mutex::new(Vec::new());
+        let mut cx = cancel_test_cx(&events);
+
+        let (sender, mut receiver) = unbounded_channel();
+        for _ in 0..responses {
+            sender
+                .send(info_test_response(&binary_id, &test_name))
+                .unwrap();
+        }
+        let _kept_alive = (!drop_sender).then_some(sender);
+
+        cx.collect_info_responses(&mut receiver, total).await;
+
+        let events = events.lock().unwrap();
+        let forwarded = events
+            .iter()
+            .filter(|e| matches!(e.kind, TestEventKind::InfoResponse { .. }))
+            .count();
+        let Some(TestEventKind::InfoFinished { missing }) = events.last().map(|e| &e.kind) else {
+            panic!("expected a trailing InfoFinished event, found {events:?}");
+        };
+        (*missing, forwarded)
+    }
+
+    #[tokio::test]
+    async fn info_finished_reports_exact_missing_count() {
+        // Regression test: `missing` used to be one too low whenever any
+        // response was missing.
+        assert_eq!(info_finished_missing(2, 2, true).await, (0, 2));
+        assert_eq!(info_finished_missing(2, 2, false).await, (0, 2));
+        // All senders dropped before every unit responded.
+        assert_eq!(info_finished_missing(3, 2, true).await, (1, 2));
+        assert_eq!(info_finished_missing(3, 0, true).await, (3, 0));
+        // A unit is too slow to respond and the dispatcher times out.
+        assert_eq!(info_finished_missing(3, 2, false).await, (1, 2));
+        assert_eq!(info_finished_missing(1, 0, false).await, (1, 0));
+    }
+
+    fn retry_started_event<'a>(
+        test_instance: TestInstance<'a>,
+        tx: oneshot::Sender<()>,
+    ) -> InternalEvent<'a> {
+        InternalEvent::Executor(ExecutorEvent::RetryStarted {
+            stress_index: None,
+            test_instance,
+            slot_assignment: global_slot_assignment(0),
+            retry_data: RetryData {
+                attempt: 2,
+                total_attempts: 2,
+            },
+            command_line: vec![],
+            tx,
+        })
+    }
+
+    #[test]
+    fn retry_started_after_cancel_stops_tracking_test() {
+        let artifact = make_test_artifact("pkg::binary");
+        let filter = TestFilter::new(
+            NextestRunMode::Test,
+            RunIgnored::Default,
+            TestFilterPatterns::default(),
+            Vec::new(),
+        )
+        .unwrap();
+        let ecx = simple_ecx();
+        let test_list = TestList::new_with_outputs(
+            [(artifact, "my_test: test\n", "")],
+            Utf8PathBuf::from("/fake/path"),
+            simple_build_meta(),
+            &filter,
+            None,
+            EnvironmentMap::empty(),
+            &ecx,
+            FilterBound::All,
+        )
+        .expect("valid output");
+        let instance = test_list.iter_tests().next().expect("one test is listed");
+
+        let events = Mutex::new(Vec::new());
+        let mut cx = cancel_test_cx(&events);
+        let (req_tx, _req_rx) = unbounded_channel();
+        cx.new_test(instance, req_tx, FlakyResult::default());
+        assert_eq!(cx.running(), 1);
+
+        // Before cancellation, a retry is accepted and the test stays tracked.
+        let (tx, rx) = oneshot::channel();
+        let response = cx.handle_event(retry_started_event(instance, tx));
+        assert_eq!(response, HandleEventResponse::None);
+        assert!(rx.blocking_recv().is_ok(), "the retry is allowed to start");
+        assert_eq!(cx.running(), 1);
+
+        // After cancellation, the unit exits without a Finished event, so it
+        // must no longer count as running.
+        cx.run_stats.cancel_reason = Some(CancelReason::Signal);
+        let (tx, rx) = oneshot::channel();
+        let response = cx.handle_event(retry_started_event(instance, tx));
+        assert_eq!(response, HandleEventResponse::None);
+        assert!(rx.blocking_recv().is_err(), "the retry is refused");
+        assert_eq!(cx.running(), 0, "the refused unit is no longer running");
+    }
 
     #[test]
     fn stress_outcome() {

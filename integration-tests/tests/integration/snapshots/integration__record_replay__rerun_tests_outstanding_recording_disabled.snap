@@ -4,7 +4,7 @@ expression: "redact_dynamic_fields(&denied_rerun_output.stderr_as_str(), temp_ro
 ---
 info: experimental features enabled: setup-scripts, wrapper-scripts, benchmarks
 info: rerun: inheriting build scope from original run: (default scope)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in [ELAPSED]
+    Finished `test` profile [PROFILE_DESC] target(s) in [ELAPSED]
 warning: recording disabled: failed to create run recorder
   caused by:
   - cannot write to record store: runs.json.zst format version 9999 is newer than supported version 3

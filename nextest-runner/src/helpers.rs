@@ -154,6 +154,11 @@ pub mod plural {
         if count == 1 { "run" } else { "runs" }
     }
 
+    /// Returns "response" if `count` is 1, otherwise "responses".
+    pub fn responses_str(count: usize) -> &'static str {
+        if count == 1 { "response" } else { "responses" }
+    }
+
     /// Returns "orphan" if `count` is 1, otherwise "orphans".
     pub fn orphans_str(count: usize) -> &'static str {
         if count == 1 { "orphan" } else { "orphans" }

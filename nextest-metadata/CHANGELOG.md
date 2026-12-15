@@ -1,10 +1,22 @@
 # Changelog
 
-## Unreleased
+## [0.15.3] - 2026-12-14
+
+- Fix README.
+
+## [0.15.2] - 2026-12-14
+
+### Added
+
+- A new `schemars1` feature, which adds `JsonSchema` implementations for the test list and binary list types. The `PlatformSummary` fields accept any JSON value for now, but this will be tightened up in the future.
 
 ### Changed
 
 - MSRV updated to Rust 1.91.
+
+## [0.15.1] - 2026-12-14
+
+This version was not published due to a release issue.
 
 ## [0.15.0] - 2026-08-04
 
@@ -330,6 +342,10 @@ This release is compatible with cargo-nextest 0.9.10 and later.
 
 - Initial version, with support for listing tests.
 
+<!-- next-url -->
+[0.15.3]: https://github.com/nextest-rs/nextest/releases/tag/nextest-metadata-0.15.3
+[0.15.2]: https://github.com/nextest-rs/nextest/releases/tag/nextest-metadata-0.15.2
+[0.15.1]: https://github.com/nextest-rs/nextest/releases/tag/nextest-metadata-0.15.1
 [0.15.0]: https://github.com/nextest-rs/nextest/releases/tag/nextest-metadata-0.15.0
 [0.14.1]: https://github.com/nextest-rs/nextest/releases/tag/nextest-metadata-0.14.1
 [0.14.0]: https://github.com/nextest-rs/nextest/releases/tag/nextest-metadata-0.14.0

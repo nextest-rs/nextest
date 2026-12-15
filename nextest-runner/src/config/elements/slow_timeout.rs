@@ -31,7 +31,7 @@ impl SlowTimeout {
     };
 }
 
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 impl schemars::JsonSchema for SlowTimeout {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "SlowTimeout".into()
@@ -43,7 +43,7 @@ impl schemars::JsonSchema for SlowTimeout {
     }
 }
 
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 pub(in crate::config) fn slow_timeout_schema(
     generator: &mut schemars::SchemaGenerator,
     title: &str,
@@ -130,7 +130,7 @@ where
 /// execution. A timeout in this context doesn't mean that there are no failing inputs, it just
 /// means that they weren't found up until that moment, which is still valuable information.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(test, derive(test_strategy::Arbitrary))]
 pub enum SlowTimeoutResult {

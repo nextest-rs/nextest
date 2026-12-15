@@ -29,21 +29,27 @@ jobs:
           persist-credentials: false
           # The full history is required to make mkdocs' git-revision-date-localized plugin work
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
       # We don't use rust-cache here on purpose. `cargo doc` doesn't benefit
       # much from it, and Renovate churn and toolchain bumps rotate the key
       # often enough that most runs missed anyway. This also keeps the
       # publishing job free of restored artifacts.
       #
-      # Fetch nextest directly from get.nexte.st rather than via
+      # Install nextest with the get.nexte.st install script rather than via
       # taiki-e/install-action: docs must reflect the latest release regardless
       # of any delay in updating the install action.
       - name: Install nextest
-        run: curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C ${CARGO_HOME:-~/.cargo}/bin
+        shell: bash
+        run: curl -LsSf https://get.nexte.st/install.sh | sh -s --
       - name: Install uv
-        uses: eifinger/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
+        uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
         with:
-          enable-cache: true
+          # Set enable-cache to false because the "auto" default enables the
+          # cache on GitHub-hosted runners. Like not using Swatinem/rust-cache,
+          # this keeps the publishing job free of restored artifacts.
+          enable-cache: false
       - name: Build rustdoc
         run: ./scripts/build-rustdoc.sh
       - name: Build site

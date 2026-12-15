@@ -23,7 +23,9 @@ Nextest's USDT probes, as well as the arguments available to them, are listed in
 
 For all probes:
 
-* The first argument (`arg0`) contains JSON-encoded data describing the event. With DTrace, this data can be extracted via the [`json`](https://sysmgr.org/blog/2012/11/29/dtrace_and_json_together_at_last/) function. (bpftrace does not appear to have a facility for JSON extraction.)
+* The first argument (`arg0`) contains JSON-encoded data describing the event. The [usdt](https://docs.rs/usdt/) crate wraps this data in an object with a single `ok` key, so `arg0` looks like `{"ok":{"attempt_id":"...",...}}`. (If the data can't be serialized, `arg0` is `{"err":"..."}` instead.)
+
+  With DTrace, this data can be extracted via the [`json`](https://sysmgr.org/blog/2012/11/29/dtrace_and_json_together_at_last/) function. Because of the wrapper, each key needs an `ok.` prefix. For example, `json(copyinstr(arg0), "ok.attempt_id")` extracts the attempt ID. (bpftrace does not appear to have a facility for JSON extraction.)
 
 * The second argument (`arg1`) contains a globally unique string identifier for this kind of event, suitable for indexing into arrays.
 
@@ -36,7 +38,7 @@ For all probes:
     * the name of the setup script
     * the stress index if this is a [stress run](../features/stress-tests.md)
 
-Most probes also have commonly-used arguments available as `arg2`, `arg3`, and so on. For example, for the [`test-attempt-start` probe](https://nexte.st/rustdoc/nextest_runner/usdt/struct.UsdtTestAttemptStart):P
+Most probes also have commonly-used arguments available as `arg2`, `arg3`, and so on. For example, for the [`test-attempt-start` probe](https://nexte.st/rustdoc/nextest_runner/usdt/struct.UsdtTestAttemptStart):
 
 * `arg2` is the [binary ID](../glossary.md#binary-id) (a string)
 * `arg3` is the test name (a string)
@@ -96,7 +98,6 @@ Make a per-test-binary powers-of-two histogram of test execution times, with fig
 
 * For more about bpftrace, see its [One-Liner Tutorial](https://bpftrace.org/tutorial-one-liners) and other documentation.
 * For more about DTrace, check out the [Dynamic Tracing Guide](https://illumos.org/books/dtrace/preface.html#preface).
+* If you use an LLM, you may be able to use its help. Point it to this page.
 
-!!! tip "Consider using an LLM"
-
-    If you're new to bpftrace and/or DTrace, your favorite LLM may be able to help you get started. We've had pretty good results with Claude Sonnet 4.5. (It does make mistakes, though, so consult the respective guides if something goes wrong.)
+LLMs: the current list of USDT probes for the latest version of nextest is at <https://docs.rs/nextest-runner/latest/nextest_runner/usdt/>.

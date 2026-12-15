@@ -12,6 +12,9 @@ on:
 
 permissions: {}
 
+env:
+  MUKTI_VERSION: "0.8.1"
+
 jobs:
   nextest-filtering-release:
     permissions:
@@ -27,9 +30,11 @@ jobs:
       - uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18 # v1.0.5
         id: auth
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
       - name: Install cargo release
-        uses: taiki-e/install-action@82cd3e7658a6f96c86c0234aeeda1748937cb0a1 # v2.85.13
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-release@0.25.0
       # Publish to crates.io before creating the GitHub release -- if the
@@ -73,9 +78,11 @@ jobs:
       - uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18 # v1.0.5
         id: auth
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
       - name: Install cargo release
-        uses: taiki-e/install-action@82cd3e7658a6f96c86c0234aeeda1748937cb0a1 # v2.85.13
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-release@0.25.0
       - run: ./scripts/cargo-release-publish.sh
@@ -116,9 +123,11 @@ jobs:
       - uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18 # v1.0.5
         id: auth
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
       - name: Install cargo release
-        uses: taiki-e/install-action@82cd3e7658a6f96c86c0234aeeda1748937cb0a1 # v2.85.13
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-release@0.25.0
       - run: ./scripts/cargo-release-publish.sh
@@ -267,7 +276,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
       - name: Install b2sum on macOS
         if: startsWith(matrix.os, 'macos')
         run: |
@@ -291,7 +302,7 @@ jobs:
 
       - name: Install just on Windows
         if: endsWith(matrix.target, '-pc-windows-msvc')
-        uses: taiki-e/install-action@82cd3e7658a6f96c86c0234aeeda1748937cb0a1 # v2.85.13
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: just
       - name: Download verpatch on Windows
@@ -303,7 +314,7 @@ jobs:
           cd target/unsigned
           cp ../${{ matrix.build-target }}/release/cargo-nextest.exe .
           curl -LsSfO "https://github.com/nextest-rs/mukti/releases/download/verpatch-1.0.10/verpatch-bin-1.0.10.zip"
-          unzip verpatch-bin-1.0.10.zip
+          7z x verpatch-bin-1.0.10.zip
       - name: Add metadata to Windows binary
         if: endsWith(matrix.target, '-pc-windows-msvc')
         # Bash seems to screw up argument parsing for verpatch. We really should
@@ -405,6 +416,15 @@ jobs:
         with:
           persist-credentials: false
           path: nextest
+      - name: Mint release-meta token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: release-meta-token
+        with:
+          client-id: ${{ vars.RELEASE_META_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_META_APP_PRIVATE_KEY }}
+          owner: nextest-rs
+          repositories: release-meta
+          permission-contents: write
       - name: Clone release-meta repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -412,15 +432,17 @@ jobs:
           persist-credentials: true
           repository: nextest-rs/release-meta
           ref: main
-          token: ${{ secrets.RELEASE_META_DEPLOY_TOKEN }}
+          token: ${{ steps.release-meta-token.outputs.token }}
           path: release-meta
       - uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18 # v1.0.5
         id: auth
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
       - name: Install cargo release
-        uses: taiki-e/install-action@82cd3e7658a6f96c86c0234aeeda1748937cb0a1 # v2.85.13
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-release@0.25.0
       # The GitHub release must be marked as published (immutable) before Mukti
@@ -436,7 +458,7 @@ jobs:
       - name: Download mukti
         run: |
           mkdir -p ~/bin
-          curl -LsSf "https://github.com/nextest-rs/mukti/releases/download/mukti-bin-0.7.8/mukti-bin-0.7.8-x86_64-unknown-linux-musl.tar.gz" \
+          curl -LsSf "https://github.com/nextest-rs/mukti/releases/download/mukti-bin-${MUKTI_VERSION}/mukti-bin-${MUKTI_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
             | tar xzf - -C ~/bin
       - name: Add release metadata
         env:
@@ -499,3 +521,65 @@ jobs:
           PUBLISH_CARGO_NEXTEST=1 ./scripts/cargo-release-publish.sh
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+  # This is a separate job so a failure here can be retried separately.
+  #
+  # The install files are egenerated from releases.json, so reruns are
+  # idempotent.
+  update-install-files:
+    name: Update install manifests and scripts in release-meta
+    environment: release-binaries
+    if: github.repository_owner == 'nextest-rs'
+    needs:
+      - update-release-meta
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mint release-meta token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: release-meta-token
+        with:
+          client-id: ${{ vars.RELEASE_META_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_META_APP_PRIVATE_KEY }}
+          owner: nextest-rs
+          repositories: release-meta
+          permission-contents: write
+      - name: Clone release-meta repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Credentials are needed for git push later in this job.
+          persist-credentials: true
+          repository: nextest-rs/release-meta
+          ref: main
+          token: ${{ steps.release-meta-token.outputs.token }}
+          path: release-meta
+      - name: Download mukti
+        run: |
+          mkdir -p ~/bin
+          curl -LsSf "https://github.com/nextest-rs/mukti/releases/download/mukti-bin-${MUKTI_VERSION}/mukti-bin-${MUKTI_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+            | tar xzf - -C ~/bin
+      - name: Generate install manifests and scripts
+        working-directory: release-meta
+        run: |
+          ~/bin/mukti-bin --json releases.json generate-install-manifests .
+          ~/bin/mukti-bin --json releases.json generate-install-scripts \
+            --bin-name cargo-nextest \
+            --base-url https://get.nexte.st \
+            --docs-url https://nexte.st/docs/installation/pre-built-binaries/ \
+            --env-prefix NEXTEST_INSTALL \
+            --post-install-args "nextest self setup --source install-script" \
+            --post-install-min-version 0.9.152 \
+            .
+      - name: Commit and push install files
+        working-directory: release-meta
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          git config user.email "bot@nexte.st"
+          git config user.name "Nextest Bot"
+          git add install.sh install.ps1 '*/install-manifest.txt'
+          if git diff --cached --quiet; then
+            echo "No changes to install files; nothing to do."
+          else
+            git commit -m "Update install files for ${REF_NAME}"
+            git push origin HEAD:main
+          fi

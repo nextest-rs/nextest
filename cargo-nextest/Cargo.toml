@@ -1,7 +1,7 @@
 [package]
 name = "cargo-nextest"
 description = "A next-generation test runner for Rust."
-version = "0.9.150"
+version = "0.9.154"
 readme = "README.md"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/nextest-rs/nextest"
@@ -30,8 +30,8 @@ miette = { workspace = true, features = ["fancy"] }
 # Instead of using workspace dependencies which have floating versions, we pin exact versions here
 # to avoid compatibility issues.
 nextest-filtering = { version = "=0.23.0", path = "../nextest-filtering" }
-nextest-metadata = { version = "=0.15.0", path = "../nextest-metadata" }
-nextest-runner = { version = "=0.128.0", path = "../nextest-runner" }
+nextest-metadata = { version = "=0.15.3", path = "../nextest-metadata" }
+nextest-runner = { version = "=0.131.0", path = "../nextest-runner" }
 nextest-workspace-hack.workspace = true
 owo-colors.workspace = true
 pathdiff.workspace = true
@@ -82,3 +82,9 @@ pkg-url = "{ repo }/releases/download/cargo-nextest-{ version }/{ name }-{ versi
 
 [lints]
 workspace = true
+
+[package.metadata.release]
+pre-release-replacements = [
+    { file = "CHANGELOG.md", search = "## Unreleased", replace = "## [{{version}}] - {{date}}", exactly = 1 },
+    { file = "CHANGELOG.md", search = "<!-- next-url -->", replace = "<!-- next-url -->\n[{{version}}]: https://github.com/nextest-rs/nextest/releases/tag/{{tag_name}}", exactly = 1 },
+]

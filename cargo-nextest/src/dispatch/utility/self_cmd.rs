@@ -6,7 +6,11 @@
 use crate::{ExpectedError, Result, output::OutputContext};
 use camino::Utf8PathBuf;
 use clap::{Args, Subcommand, ValueEnum};
-use nextest_runner::{config::core::NextestConfig, user_config::UserConfig};
+use nextest_runner::{
+    config::core::NextestConfig,
+    list::{BinaryList, TestList},
+    user_config::UserConfig,
+};
 use std::io::Write;
 use tracing::info;
 
@@ -115,6 +119,7 @@ pub(crate) enum SetupSource {
     User,
     SelfUpdate,
     PackageManager,
+    InstallScript,
 }
 
 /// Selects which embedded JSON Schema to print.
@@ -124,6 +129,11 @@ pub(crate) enum SchemaCommand {
     RepoConfig(SchemaOutputOpts),
     /// Print the JSON Schema for the user config file (e.g. `~/.config/nextest/config.toml`).
     UserConfig(SchemaOutputOpts),
+    /// Print the JSON Schema for the output of `cargo nextest list --message-format json`.
+    TestList(SchemaOutputOpts),
+    /// Print the JSON Schema for the output of `cargo nextest list --list-type binaries-only
+    /// --message-format json`.
+    BinaryList(SchemaOutputOpts),
 }
 
 /// Output options shared by `cargo nextest self schema` subcommands.
@@ -139,6 +149,8 @@ impl SchemaCommand {
         match self {
             Self::RepoConfig(opts) => opts.exec(NextestConfig::SCHEMA, "repo config"),
             Self::UserConfig(opts) => opts.exec(UserConfig::SCHEMA, "user config"),
+            Self::TestList(opts) => opts.exec(TestList::SCHEMA, "test list"),
+            Self::BinaryList(opts) => opts.exec(BinaryList::SCHEMA, "binary list"),
         }
     }
 }

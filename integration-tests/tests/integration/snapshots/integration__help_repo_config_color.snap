@@ -502,6 +502,7 @@ All profile-level settings can be overridden:
 - [36mjunit.store-success-output[0m
 - [36mjunit.store-failure-output[0m
 - [36mjunit.report-skipped[0m
+- [36mjunit.flaky-fail-status[0m
 
 [1;4mTest group configuration[0m
 

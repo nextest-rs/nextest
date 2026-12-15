@@ -6,7 +6,7 @@ description: Domain-specific language for selecting sets of tests to run.
 # Filterset DSL
 
 Nextest supports a domain-specific language (DSL) for selecting sets of tests called **filtersets** (formerly **filter expressions**). The DSL is inspired by [Bazel's query language](https://bazel.build/query/quickstart), and
-is most similar to _revsets_ as implemented in the [Jujutsu](https://martinvonz.github.io/jj/latest/revsets/) and [Mercurial](https://www.mercurial-scm.org/repo/hg/help/revsets) source control systems.
+is most similar to _revsets_ as implemented in the [Jujutsu](https://docs.jj-vcs.dev/latest/revsets/) and [Mercurial](https://www.mercurial-scm.org/repo/hg/help/revsets) source control systems.
 
 Filtersets are specified on the command line with `-E` or `--filterset`.
 

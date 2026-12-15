@@ -28,7 +28,7 @@ impl Default for LeakTimeout {
     }
 }
 
-#[cfg(feature = "config-schema")]
+#[cfg(feature = "json-schema")]
 impl schemars::JsonSchema for LeakTimeout {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "LeakTimeout".into()
@@ -55,7 +55,7 @@ impl schemars::JsonSchema for LeakTimeout {
 
 /// Whether to mark a test as passed or failed when the leak timeout elapses.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(test, derive(test_strategy::Arbitrary))]
 pub enum LeakTimeoutResult {

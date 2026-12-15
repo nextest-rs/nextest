@@ -45,6 +45,7 @@ use std::{
     process::ExitStatus,
     sync::Arc,
 };
+use tar::EntryType;
 use target_spec_miette::IntoMietteDiagnostic;
 use thiserror::Error;
 
@@ -1763,6 +1764,22 @@ pub enum ArchiveReadError {
         component: String,
     },
 
+    /// An archive entry was of an unsupported type: a symlink, hard link,
+    /// device, FIFO, or other non-file type.
+    #[error(
+        "path in archive `{path}` has unsupported entry type: {} \
+         (nextest archives only contain regular files and directories, so this archive \
+         was likely not created by `cargo nextest archive`, or was modified afterwards)",
+        display_entry_type(*entry_type),
+    )]
+    UnsupportedEntryType {
+        /// The path with the unsupported entry type.
+        path: Utf8PathBuf,
+
+        /// The entry type.
+        entry_type: EntryType,
+    },
+
     /// An error occurred while reading a checksum.
     #[error("corrupted archive: checksum read error for path `{path}`")]
     ChecksumRead {
@@ -1812,6 +1829,29 @@ pub enum ArchiveReadError {
         #[source]
         error: Box<guppy::Error>,
     },
+}
+
+fn display_entry_type(entry_type: EntryType) -> String {
+    let description = match entry_type {
+        EntryType::Regular => "regular file",
+        EntryType::Link => "hard link",
+        EntryType::Symlink => "symbolic link",
+        EntryType::Char => "character device",
+        EntryType::Block => "block device",
+        EntryType::Directory => "directory",
+        EntryType::Fifo => "FIFO",
+        EntryType::Continuous => "contiguous file",
+        EntryType::GNULongName => "GNU long name header",
+        EntryType::GNULongLink => "GNU long link header",
+        EntryType::GNUSparse => "GNU sparse file",
+        EntryType::XGlobalHeader => "PAX global header",
+        EntryType::XHeader => "PAX extended header",
+        _ => "unknown",
+    };
+    format!(
+        "{description} (type byte {:?})",
+        char::from(entry_type.as_byte())
+    )
 }
 
 /// An error occurred while extracting a file.
@@ -2143,6 +2183,21 @@ pub enum TargetTripleError {
         error: std::io::Error,
     },
 
+    /// A custom triple from metadata can't be used as a file name.
+    #[error(
+        "for custom platform obtained from {triple_source}, \
+         triple {triple:?} cannot be used as a file name \
+         (custom platform triples must be a single path component other than `.` or `..`); \
+         the metadata may be malformed and should be regenerated"
+    )]
+    CustomPlatformInvalidTriple {
+        /// The location where the triple was obtained from.
+        triple_source: TargetTripleSource,
+
+        /// The triple that was rejected.
+        triple: String,
+    },
+
     /// Failed to write a custom platform to disk.
     #[error(
         "for custom platform obtained from {source}, \
@@ -2191,6 +2246,7 @@ impl TargetTripleError {
             // The remaining types are covered via the error source path.
             TargetTripleError::InvalidEnvironmentVar
             | TargetTripleError::TargetPathReadError { .. }
+            | TargetTripleError::CustomPlatformInvalidTriple { .. }
             | TargetTripleError::CustomPlatformTempDirError { .. }
             | TargetTripleError::CustomPlatformWriteError { .. }
             | TargetTripleError::CustomPlatformCloseError { .. } => None,
@@ -2754,6 +2810,19 @@ pub enum RecordReadError {
         error: std::io::Error,
     },
 
+    /// A run log line was longer than the limit.
+    #[error(
+        "line {line_number} in run log exceeds the maximum size of {}",
+        SizeDisplay(.limit.0)
+    )]
+    RunLogLineTooLong {
+        /// The line number that was too long.
+        line_number: usize,
+
+        /// The maximum line length.
+        limit: ByteSize,
+    },
+
     /// Failed to parse an event from the run log.
     #[error("error parsing event at line {line_number}")]
     ParseEvent {
@@ -3174,6 +3243,7 @@ pub enum TestListFromSummaryError {
 mod self_update_errors {
     use super::*;
     use crate::update::PrereleaseKind;
+    use byte_wrapper::HexArray;
     use mukti_metadata::ReleaseStatus;
     use semver::{Version, VersionReq};
 
@@ -3335,10 +3405,10 @@ mod self_update_errors {
         #[error("SHA-256 checksum mismatch: expected: {expected}, actual: {actual}")]
         ChecksumMismatch {
             /// The expected checksum.
-            expected: String,
+            expected: mukti_metadata::Digest,
 
             /// The actual checksum.
-            actual: String,
+            actual: HexArray<32>,
         },
 
         /// An error occurred while renaming a file.

@@ -19,9 +19,11 @@ use nextest_metadata::{
     BinaryListSummary, BuildPlatform, RustBinaryId, RustTestSuiteStatusSummary, TestCaseName,
     TestListSummary,
 };
+use nextest_runner::list::{BinaryList, TestList};
 use quick_junit::{FlakyOrRerun, Report};
 use regex::Regex;
 use std::{collections::BTreeSet, fs::File, num::NonZero, process::Command, sync::LazyLock};
+use swrite::{SWrite, swriteln};
 
 static ANSI_ESCAPE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").expect("compiled the ANSI escape regex"));
@@ -108,29 +110,10 @@ pub fn redact_temp_root(text: &str, temp_root: &Utf8Path) -> String {
 ///
 /// This is somewhat heuristic and might need to be tweaked as Cargo changes.
 pub fn normalize_nextest_stderr(stderr: &str, temp_root: &Utf8Path) -> String {
-    let mut in_cargo_config_warning = false;
     let filtered = stderr
         .lines()
         .filter(|line| {
-            // Cargo warns about the fixture's deprecated `.cargo/config` when
-            // run from inside the workspace. Stable continues with ` |` and ` =
-            // help:`, and Cargo 1.91 with `note:`.
             let plain = ANSI_ESCAPE.replace_all(line, "");
-            if plain.starts_with("warning: ")
-                && plain.contains(".cargo")
-                && plain.contains("is deprecated in favor of `config.toml`")
-            {
-                in_cargo_config_warning = true;
-                return false;
-            }
-            if in_cargo_config_warning
-                && (plain.starts_with("  |")
-                    || plain.starts_with("  = ")
-                    || plain.starts_with("note: "))
-            {
-                return false;
-            }
-            in_cargo_config_warning = false;
             !plain.contains("Blocking waiting for file lock")
                 && !plain.starts_with("info: experimental features enabled")
         })
@@ -167,7 +150,34 @@ pub fn push_scenario(
     ));
 }
 
+/// Checks list output against the checked-in JSON schema.
+#[track_caller]
+fn assert_matches_schema(schema: &str, label: &str, stdout: &[u8]) {
+    let schema: serde_json::Value = serde_json::from_str(schema)
+        .unwrap_or_else(|err| panic!("the {label} schema is valid JSON: {err}"));
+    let validator = jsonschema::validator_for(&schema)
+        .unwrap_or_else(|err| panic!("the {label} schema is a valid JSON schema: {err}"));
+    let output: serde_json::Value = serde_json::from_slice(stdout)
+        .unwrap_or_else(|err| panic!("the {label} output is valid JSON: {err}"));
+    let mut errors = String::new();
+    for error in validator.iter_errors(&output) {
+        swriteln!(errors, "  - at {}: {error}", error.instance_path());
+    }
+    assert!(
+        errors.is_empty(),
+        "the {label} output should match its schema, but has these errors:\n\
+         {errors}\n\
+         If the list types in nextest-metadata changed, regenerate the schemas with \
+         `just generate-schemas`. If the schemas are already up to date, the `JsonSchema` \
+         derive on those types doesn't match how serde serializes them. Fix the derive's \
+         attributes in nextest-metadata (they're behind the `schemars1` feature), then \
+         regenerate.",
+    );
+}
+
+#[track_caller]
 pub fn check_list_full_output(stdout: &[u8], platform: Option<BuildPlatform>) {
+    assert_matches_schema(TestList::SCHEMA, "test list", stdout);
     let result: TestListSummary = serde_json::from_slice(stdout).unwrap();
 
     let test_suites = &*EXPECTED_TEST_SUITES;
@@ -234,6 +244,7 @@ pub fn check_list_full_output(stdout: &[u8], platform: Option<BuildPlatform>) {
 
 #[track_caller]
 pub fn check_list_binaries_output(stdout: &[u8]) {
+    assert_matches_schema(BinaryList::SCHEMA, "binary list", stdout);
     let result: BinaryListSummary = serde_json::from_slice(stdout).unwrap();
 
     let test_suite = &*EXPECTED_TEST_SUITES;

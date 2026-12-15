@@ -24,6 +24,10 @@
 //! println!("{:?}", test_list);
 //! ```
 //!
+//! # Features
+//!
+//! - `schemars1` adds [`JsonSchema`](schemars::JsonSchema) implementations for the test list and binary list types. _Not enabled by default._
+//!
 //! # Minimum supported Rust version (MSRV)
 //!
 //! The minimum supported Rust version is **Rust 1.91.**
@@ -38,6 +42,7 @@
 //! For more about nextest-metadata's stability policy, see the [Stability
 //! page](https://nexte.st/docs/stability/#nextest-metadata) on the nextest site.
 #![warn(missing_docs)]
+#![cfg_attr(doc_cfg, feature(doc_cfg))]
 
 mod errors;
 mod exit_codes;
@@ -45,4 +50,7 @@ mod test_list;
 
 pub use errors::*;
 pub use exit_codes::*;
+// Silence the unused dependencies lint -- workspace-hack is only for feature
+// unification.
+use nextest_workspace_hack as _;
 pub use test_list::*;

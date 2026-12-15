@@ -6,9 +6,16 @@ set positional-arguments
 help:
     just --list
 
-# Generate the JSON schemas for .config/nextest.toml and the user config file.
+# Generate the JSON schemas for .config/nextest.toml, the user config file, and the output of
+# `cargo nextest list`.
 generate-schemas:
-    cargo run --package nextest-runner --features config-schema --bin generate-schemas
+    cargo run --package nextest-runner --features json-schema --bin generate-schemas
+
+# Generate README.md files using `cargo-sync-rdme`.
+generate-readmes *args:
+    cargo +stable sync-rdme --toolchain nightly-2026-09-30 --all-features \
+        --package=cargo-nextest --package=nextest-filtering --package=nextest-metadata \
+        --package=nextest-runner "$@"
 
 # Get the signing key slug to use on Windows, given a tag's ref_name.
 win-signing-policy-slug ref_name:

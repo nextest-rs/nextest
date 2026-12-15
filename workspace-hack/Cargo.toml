@@ -11,6 +11,11 @@ exclude.workspace = true
 # You can choose to publish this crate: see https://docs.rs/cargo-hakari/latest/cargo_hakari/publishing.
 publish = false
 
+# hakari's dependencies exist only for feature unification, so they are unused
+# by design.
+[lints.cargo]
+unused_dependencies = "allow"
+
 # The parts of the file between the BEGIN HAKARI SECTION and END HAKARI SECTION comments
 # are managed by hakari.
 
@@ -19,8 +24,8 @@ publish = false
 ahash = { version = "0.8.12", features = ["serde"] }
 aho-corasick = { version = "1.1.5" }
 camino = { version = "1.2.6", default-features = false, features = ["serde1"] }
-clap = { version = "4.6.7", features = ["derive", "env", "unicode", "unstable-markdown", "wrap_help"] }
-clap_builder = { version = "4.6.7", default-features = false, features = ["color", "env", "std", "suggestions", "unicode", "usage", "wrap_help"] }
+clap = { version = "4.6.10", features = ["derive", "env", "unicode", "unstable-markdown", "wrap_help"] }
+clap_builder = { version = "4.6.10", default-features = false, features = ["color", "env", "std", "suggestions", "unicode", "usage", "wrap_help"] }
 either = { version = "1.15.0", features = ["use_std"] }
 foldhash = { version = "0.2.0" }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3.4", default-features = false, features = ["std"] }
@@ -36,14 +41,14 @@ once_cell = { version = "1.21.4" }
 petgraph = { version = "0.8.3" }
 phf_shared = { version = "0.11.3" }
 proptest = { version = "1.11.0" }
-regex-automata = { version = "0.4.18", default-features = false, features = ["dfa", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
+regex-automata = { version = "0.4.19", default-features = false, features = ["dfa", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
 serde = { version = "1.0.229", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1.0.229", features = ["alloc", "rc"] }
 serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "unbounded_depth"] }
-smallvec = { version = "1.16.2", default-features = false, features = ["const_generics"] }
-target-spec = { version = "3.7.0", default-features = false, features = ["custom", "summaries"] }
+smallvec = { version = "1.16.6", default-features = false, features = ["const_generics"] }
+target-spec = { version = "3.8.0", default-features = false, features = ["custom", "summaries"] }
 target-spec-miette = { version = "0.4.8", default-features = false, features = ["fixtures"] }
-tokio = { version = "1.53.1", features = ["fs", "io-std", "io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time", "tracing"] }
+tokio = { version = "1.54.1", features = ["fs", "io-std", "io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time", "tracing"] }
 tracing-core = { version = "0.1.36" }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "tracing-log"] }
 ucd-trie = { version = "0.1.7" }
@@ -54,10 +59,10 @@ camino = { version = "1.2.6", default-features = false, features = ["serde1"] }
 memchr = { version = "2.7.6" }
 once_cell = { version = "1.21.4" }
 phf_shared = { version = "0.11.3" }
-proc-macro2 = { version = "1.0.106" }
-quote = { version = "1.0.45" }
+proc-macro2 = { version = "1.0.107" }
+quote = { version = "1.0.47" }
 serde_core = { version = "1.0.229", features = ["alloc", "rc"] }
-syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3.0.3", features = ["extra-traits", "full"] }
+syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3.0.10", features = ["extra-traits", "full"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2.0.117", features = ["extra-traits", "full", "visit", "visit-mut"] }
 ucd-trie = { version = "0.1.7" }
 
@@ -72,14 +77,14 @@ httparse = { version = "1.10.1" }
 libc = { version = "0.2.191", features = ["extra_traits"] }
 miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
 mio = { version = "1.2.0", features = ["net", "os-ext"] }
-proc-macro2 = { version = "1.0.106" }
-quote = { version = "1.0.45" }
+proc-macro2 = { version = "1.0.107" }
+quote = { version = "1.0.47" }
 rustix = { version = "1.0.7", features = ["fs", "stdio", "termios"] }
 rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "std", "tls12"] }
 slab = { version = "0.4.11" }
-smallvec = { version = "1.16.2", default-features = false, features = ["const_new"] }
+smallvec = { version = "1.16.6", default-features = false, features = ["const_new"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2.0.117", features = ["extra-traits", "full", "visit", "visit-mut"] }
-tokio = { version = "1.53.1", default-features = false, features = ["net"] }
+tokio = { version = "1.54.1", default-features = false, features = ["net"] }
 usdt-impl = { version = "0.6.0", default-features = false, features = ["des"] }
 zerocopy = { version = "0.8.27", default-features = false, features = ["derive", "simd"] }
 
@@ -106,8 +111,8 @@ mio = { version = "1.2.0", features = ["net", "os-ext"] }
 rustix = { version = "1.0.7", features = ["fs", "stdio", "termios"] }
 rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "std", "tls12"] }
 slab = { version = "0.4.11" }
-smallvec = { version = "1.16.2", default-features = false, features = ["const_new"] }
-tokio = { version = "1.53.1", default-features = false, features = ["net"] }
+smallvec = { version = "1.16.6", default-features = false, features = ["const_new"] }
+tokio = { version = "1.54.1", default-features = false, features = ["net"] }
 
 [target.aarch64-unknown-linux-gnu.build-dependencies]
 bitflags = { version = "2.13.2", default-features = false, features = ["std"] }
@@ -124,14 +129,14 @@ httparse = { version = "1.10.1" }
 libc = { version = "0.2.191", features = ["extra_traits"] }
 miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
 mio = { version = "1.2.0", features = ["net", "os-ext"] }
-proc-macro2 = { version = "1.0.106" }
-quote = { version = "1.0.45" }
+proc-macro2 = { version = "1.0.107" }
+quote = { version = "1.0.47" }
 rustix = { version = "1.0.7", features = ["fs", "stdio", "termios"] }
 rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "std", "tls12"] }
 slab = { version = "0.4.11" }
-smallvec = { version = "1.16.2", default-features = false, features = ["const_new"] }
+smallvec = { version = "1.16.6", default-features = false, features = ["const_new"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2.0.117", features = ["extra-traits", "full", "visit", "visit-mut"] }
-tokio = { version = "1.53.1", default-features = false, features = ["net"] }
+tokio = { version = "1.54.1", default-features = false, features = ["net"] }
 usdt-impl = { version = "0.6.0", default-features = false, features = ["des"] }
 zerocopy = { version = "0.8.27", default-features = false, features = ["derive", "simd"] }
 
@@ -158,8 +163,8 @@ mio = { version = "1.2.0", features = ["net", "os-ext"] }
 rustix = { version = "1.0.7", features = ["fs", "stdio", "termios"] }
 rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "std", "tls12"] }
 slab = { version = "0.4.11" }
-smallvec = { version = "1.16.2", default-features = false, features = ["const_new"] }
-tokio = { version = "1.53.1", default-features = false, features = ["net"] }
+smallvec = { version = "1.16.6", default-features = false, features = ["const_new"] }
+tokio = { version = "1.54.1", default-features = false, features = ["net"] }
 
 [target.aarch64-unknown-linux-musl.build-dependencies]
 bitflags = { version = "2.13.2", default-features = false, features = ["std"] }
@@ -176,14 +181,14 @@ httparse = { version = "1.10.1" }
 libc = { version = "0.2.191", features = ["extra_traits"] }
 miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
 mio = { version = "1.2.0", features = ["net", "os-ext"] }
-proc-macro2 = { version = "1.0.106" }
-quote = { version = "1.0.45" }
+proc-macro2 = { version = "1.0.107" }
+quote = { version = "1.0.47" }
 rustix = { version = "1.0.7", features = ["fs", "stdio", "termios"] }
 rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "std", "tls12"] }
 slab = { version = "0.4.11" }
-smallvec = { version = "1.16.2", default-features = false, features = ["const_new"] }
+smallvec = { version = "1.16.6", default-features = false, features = ["const_new"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2.0.117", features = ["extra-traits", "full", "visit", "visit-mut"] }
-tokio = { version = "1.53.1", default-features = false, features = ["net"] }
+tokio = { version = "1.54.1", default-features = false, features = ["net"] }
 usdt-impl = { version = "0.6.0", default-features = false, features = ["des"] }
 zerocopy = { version = "0.8.27", default-features = false, features = ["derive", "simd"] }
 
@@ -208,14 +213,14 @@ httparse = { version = "1.10.1" }
 libc = { version = "0.2.191", features = ["extra_traits"] }
 miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
 mio = { version = "1.2.0", features = ["net", "os-ext"] }
-proc-macro2 = { version = "1.0.106" }
-quote = { version = "1.0.45" }
+proc-macro2 = { version = "1.0.107" }
+quote = { version = "1.0.47" }
 rustix = { version = "1.0.7", features = ["fs", "stdio", "termios"] }
 rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "std", "tls12"] }
 slab = { version = "0.4.11" }
-smallvec = { version = "1.16.2", default-features = false, features = ["const_new"] }
+smallvec = { version = "1.16.6", default-features = false, features = ["const_new"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2.0.117", features = ["extra-traits", "full", "visit", "visit-mut"] }
-tokio = { version = "1.53.1", default-features = false, features = ["net"] }
+tokio = { version = "1.54.1", default-features = false, features = ["net"] }
 usdt-impl = { version = "0.6.0", default-features = false, features = ["des"] }
 zerocopy = { version = "0.8.27", default-features = false, features = ["derive", "simd"] }
 
@@ -240,14 +245,14 @@ httparse = { version = "1.10.1" }
 libc = { version = "0.2.191", features = ["extra_traits"] }
 miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
 mio = { version = "1.2.0", features = ["net", "os-ext"] }
-proc-macro2 = { version = "1.0.106" }
-quote = { version = "1.0.45" }
+proc-macro2 = { version = "1.0.107" }
+quote = { version = "1.0.47" }
 rustix = { version = "1.0.7", features = ["fs", "stdio", "termios"] }
 rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "std", "tls12"] }
 slab = { version = "0.4.11" }
-smallvec = { version = "1.16.2", default-features = false, features = ["const_new"] }
+smallvec = { version = "1.16.6", default-features = false, features = ["const_new"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2.0.117", features = ["extra-traits", "full", "visit", "visit-mut"] }
-tokio = { version = "1.53.1", default-features = false, features = ["net"] }
+tokio = { version = "1.54.1", default-features = false, features = ["net"] }
 usdt-impl = { version = "0.6.0", default-features = false, features = ["des"] }
 zerocopy = { version = "0.8.27", default-features = false, features = ["derive", "simd"] }
 
@@ -271,14 +276,14 @@ httparse = { version = "1.10.1" }
 libc = { version = "0.2.191", features = ["extra_traits"] }
 miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
 mio = { version = "1.2.0", features = ["net", "os-ext"] }
-proc-macro2 = { version = "1.0.106" }
-quote = { version = "1.0.45" }
+proc-macro2 = { version = "1.0.107" }
+quote = { version = "1.0.47" }
 rustix = { version = "1.0.7", features = ["fs", "stdio", "termios"] }
 rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "std", "tls12"] }
 slab = { version = "0.4.11" }
-smallvec = { version = "1.16.2", default-features = false, features = ["const_new"] }
+smallvec = { version = "1.16.6", default-features = false, features = ["const_new"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2.0.117", features = ["extra-traits", "full", "visit", "visit-mut"] }
-tokio = { version = "1.53.1", default-features = false, features = ["net"] }
+tokio = { version = "1.54.1", default-features = false, features = ["net"] }
 usdt-impl = { version = "0.6.0", default-features = false, features = ["des"] }
 zerocopy = { version = "0.8.27", default-features = false, features = ["derive", "simd"] }
 
@@ -299,8 +304,8 @@ getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default
 httparse = { version = "1.10.1" }
 rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "std", "tls12"] }
 slab = { version = "0.4.11" }
-smallvec = { version = "1.16.2", default-features = false, features = ["const_new"] }
-tokio = { version = "1.53.1", default-features = false, features = ["net"] }
+smallvec = { version = "1.16.6", default-features = false, features = ["const_new"] }
+tokio = { version = "1.54.1", default-features = false, features = ["net"] }
 windows-sys-73dcd821b1037cfd = { package = "windows-sys", version = "0.59.0", features = ["Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_SystemInformation"] }
 windows-sys-b21d60becc0929df = { package = "windows-sys", version = "0.52.0", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Environment", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Shell"] }
 windows-sys-d4189bed749088b6 = { package = "windows-sys", version = "0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_IO", "Win32_Globalization", "Win32_Networking_WinSock", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell"] }
@@ -316,8 +321,8 @@ getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default
 httparse = { version = "1.10.1" }
 rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "std", "tls12"] }
 slab = { version = "0.4.11" }
-smallvec = { version = "1.16.2", default-features = false, features = ["const_new"] }
-tokio = { version = "1.53.1", default-features = false, features = ["net"] }
+smallvec = { version = "1.16.6", default-features = false, features = ["const_new"] }
+tokio = { version = "1.54.1", default-features = false, features = ["net"] }
 windows-sys-73dcd821b1037cfd = { package = "windows-sys", version = "0.59.0", features = ["Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_SystemInformation"] }
 windows-sys-b21d60becc0929df = { package = "windows-sys", version = "0.52.0", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Environment", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Shell"] }
 windows-sys-d4189bed749088b6 = { package = "windows-sys", version = "0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_IO", "Win32_Globalization", "Win32_Networking_WinSock", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell"] }

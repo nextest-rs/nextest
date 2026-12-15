@@ -1,6 +1,6 @@
 [package]
 name = "nextest-metadata"
-version = "0.15.0"
+version = "0.15.3"
 description = "Structured access to nextest machine-readable output."
 license = "MIT OR Apache-2.0"
 # On older edition due to earlier MSRV.
@@ -25,12 +25,26 @@ target-spec.workspace = true
 # Optional dependencies for proptest feature.
 proptest = { workspace = true, optional = true }
 
+# Optional dependencies for schemars feature.
+schemars = { workspace = true, optional = true }
+
 [dev-dependencies]
 test-case.workspace = true
 
 [features]
 default = []
 proptest1 = ["dep:proptest"]
+schemars1 = ["dep:schemars"]
 
 [lints]
 workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg=doc_cfg"]
+
+[package.metadata.release]
+pre-release-replacements = [
+    { file = "CHANGELOG.md", search = "## Unreleased", replace = "## [{{version}}] - {{date}}", exactly = 1 },
+    { file = "CHANGELOG.md", search = "<!-- next-url -->", replace = "<!-- next-url -->\n[{{version}}]: https://github.com/nextest-rs/nextest/releases/tag/{{tag_name}}", exactly = 1 },
+]

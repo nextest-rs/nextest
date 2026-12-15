@@ -10,6 +10,84 @@ toc_depth: 1
 This page documents new features and bugfixes for cargo-nextest. Please see the [stability
 policy](https://nexte.st/docs/stability/) for how versioning works with cargo-nextest.
 
+## [0.9.154] - 2026-12-14
+
+### Added
+
+- Nextest now provides [JSON Schemas](https://nexte.st/docs/machine-readable/list/#json-schemas) for [machine-readable test and binary lists](https://nexte.st/docs/machine-readable/list/). To get the schemas for your version of nextest, run `cargo nextest self schema test-list` or `cargo nextest self schema binary-list`. ([#3756], [#3760])
+
+### Changed
+
+- When [archiving](https://nexte.st/docs/ci-features/archiving/) paths in [`archive.include`](https://nexte.st/docs/ci-features/archiving/#adding-extra-files-to-an-archive), nextest now handles symbolic links differently. ([#3736])
+
+  - If a path listed in `archive.include` is a symbolic link to a directory, it is now dereferenced and archived. Previously, the path was skipped with a warning.
+  - If a path listed in `archive.include` is a dangling symbolic link, it is now reported according to `on-missing`. Previously, it was silently ignored, even with `on-missing = "error"`.
+  - Within an included directory, symbolic links to directories are now skipped with a warning. Previously, they were archived as empty directories. For example, on macOS with `split-debuginfo = "packed"`, archiving the target directory produced empty `.dSYM` directories, and if the archive was extracted into a target directory, subsequent Cargo builds in it failed.
+
+  Symbolic links to files are still deferenced while archiving.
+
+  Thanks [marcoabreu](https://github.com/marcoabreu) for your first contribution!
+
+### Fixed
+
+- When [querying live status](https://nexte.st/docs/reporting/#live-output) (for example, by pressing `t` or Ctrl-T), nextest now reports a test that doesn't respond. Previously, the count of missing responses was one too low, so a single missing response was never reported. Thanks [marcoabreu](https://github.com/marcoabreu)! ([#3735])
+- If a run is cancelled while a test is waiting to be retried, the progress bar no longer keeps showing a `DELAY` row for that test, and the running test count no longer includes it. Thanks [marcoabreu](https://github.com/marcoabreu)! ([#3735])
+- For the `run-start` and `run-done` [USDT probes](https://nexte.st/docs/integrations/usdt/), `arg1` is now the run ID (a UUID) as a plain string. Previously, it was unintentionally wrapped as `{"ok":"<run ID>"}`. ([#3746])
+
+[#3735]: https://github.com/nextest-rs/nextest/pull/3735
+[#3736]: https://github.com/nextest-rs/nextest/pull/3736
+[#3746]: https://github.com/nextest-rs/nextest/pull/3746
+[#3756]: https://github.com/nextest-rs/nextest/pull/3756
+[#3760]: https://github.com/nextest-rs/nextest/pull/3760
+
+## [0.9.153] - 2026-12-14
+
+This version was not published due to a release issue.
+
+## [0.9.152] - 2026-11-13
+
+### Added
+
+- `cargo nextest self setup` accepts a new `--source install-script` value. The upcoming install scripts at `get.nexte.st` run `cargo nextest self setup --source install-script` after installing nextest. As with other sources, setup is currently a no-op.
+
+### Changed
+
+- Nextest now rejects malformed or untrusted inputs in a few more places:
+  - When [reusing builds](https://nexte.st/docs/ci-features/archiving/), archive extraction now fails if the archive contains entries other than regular files and directories, such as symlinks, hard links, devices, or FIFOs. Archives created by `cargo nextest archive` never contain such entries. ([#3710])
+
+    This is not classified as a security issue because build archives are not (and cannot be, because they contain arbitrary executable code) a trust boundary.
+
+  - When reusing builds for a custom target, nextest now rejects target triples that contain path separators or are absolute paths. ([#3711])
+
+    The common situation where this can happen is with a build archive. Like in the above case, this is not classified as a security issue.
+
+  - With [run recording](https://nexte.st/docs/features/record-replay-rerun/), replaying a recording now fails with an error if a line in its run log is too large, rather than reading the entire line into memory. ([#3712])
+
+    This is not classified as a security issue because it is a denial of service in an experimental feature. Unlike the recent [security fix](https://github.com/nextest-rs/nextest/security/advisories/GHSA-vc25-qg58-w57c) in nextest 0.9.150, it is not possible to run arbitrary code in this manner.
+
+Thanks to [inanna-malick](https://github.com/inanna-malick) for reporting these issues.
+
+### Fixed
+
+- With `-Z build-std`, nextest no longer prints spurious warnings about standard library package IDs not being produced by `cargo metadata`. ([#3708])
+- `cargo nextest self update` now ignores the case of hex digits when verifying checksums. ([#3715])
+
+[#3708]: https://github.com/nextest-rs/nextest/pull/3708
+[#3710]: https://github.com/nextest-rs/nextest/pull/3710
+[#3711]: https://github.com/nextest-rs/nextest/pull/3711
+[#3712]: https://github.com/nextest-rs/nextest/pull/3712
+[#3715]: https://github.com/nextest-rs/nextest/pull/3715
+
+## [0.9.151] - 2026-11-02
+
+### Fixed
+
+- With [test groups](https://nexte.st/docs/configuration/test-groups/) and [`threads-required`](https://nexte.st/docs/configuration/threads-required/), a test waiting for a slot in its group is now started as soon as enough threads are free. Previously, if the threads were freed by a test outside that group, the waiting test could be delayed. If no other test in its group was still running, the run could end with the test not being run. ([#3697])
+- Fixed a panic when [reusing builds](https://nexte.st/docs/ci-features/archiving/) (`--archive-file` or `--binaries-metadata`) for a custom target provided by `rustc --print=cfg`. ([#3698])
+
+[#3697]: https://github.com/nextest-rs/nextest/pull/3697
+[#3698]: https://github.com/nextest-rs/nextest/pull/3698
+
 ## [0.9.150] - 2026-10-26
 
 ### Security
@@ -2436,6 +2514,11 @@ Supported in this initial release:
 - [Test retries](https://nexte.st/book/retries.md) and flaky test detection
 - [JUnit support](https://nexte.st/book/junit.md) for integration with other test tooling
 
+<!-- next-url -->
+[0.9.154]: https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.154
+[0.9.153]: https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.153
+[0.9.152]: https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.152
+[0.9.151]: https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.151
 [0.9.150]: https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.150
 [0.9.149]: https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.149
 [0.9.148]: https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.148

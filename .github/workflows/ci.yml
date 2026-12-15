@@ -37,8 +37,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
+          toolchain: stable
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
@@ -47,14 +48,20 @@ jobs:
         run: cargo clippy --all-features --all-targets
       - name: Lint (rustfmt)
         run: cargo xfmt --check
-      - name: Generate config schemas
-        run: cargo run --package nextest-runner --features config-schema --bin generate-schemas
-      - name: Install cargo readme
-        uses: taiki-e/install-action@82cd3e7658a6f96c86c0234aeeda1748937cb0a1 # v2.85.13
+      - name: Generate JSON schemas
+        run: cargo run --package nextest-runner --features json-schema --bin generate-schemas
+      - name: Install just and cargo-sync-rdme
+        if: ${{ runner.os == 'Linux' }}
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: cargo-readme
-      - name: Run cargo readme
-        run: ./scripts/regenerate-readmes.sh
+          tool: just,cargo-sync-rdme
+      # Pin to a specific nightly for compatibility with cargo-sync-rdme.
+      - name: Install nightly toolchain for cargo-sync-rdme
+        if: ${{ runner.os == 'Linux' }}
+        run: rustup toolchain install nightly-2026-09-30 --profile minimal
+      - name: Regenerate READMEs
+        if: ${{ runner.os == 'Linux' }}
+        run: just generate-readmes
       - name: Check for differences
         run: git diff --exit-code
 
@@ -69,8 +76,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
+          toolchain: stable
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
@@ -89,7 +97,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: ${{ matrix.rust-version }}
       - name: Build nextest-metadata-msrv
@@ -122,7 +130,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: ${{ matrix.rust-version }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
@@ -131,7 +139,8 @@ jobs:
           # one that populates the cache. The `test` jobs below restore the same
           # entry via this key and never write to it.
           shared-key: build-${{ matrix.rust-version }}
-          # TODO-RAINCLAUDE: save only on main; PR-scoped entries are unrestorable elsewhere and exhaust the 10 GB free cache tier.
+          # Save only on main -- PR-scoped entries are unrestorable elsewhere
+          # and exhaust the 10 GB free cache tier.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build nextest-metadata
         run: cargo build --package nextest-metadata
@@ -197,7 +206,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: ${{ matrix.rust-version }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
@@ -209,7 +218,7 @@ jobs:
 
       - name: Install latest nextest release
         if: ${{ matrix.variant == 'compat' }}
-        uses: taiki-e/install-action@82cd3e7658a6f96c86c0234aeeda1748937cb0a1 # v2.85.13
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: nextest
       # Both variants need the locally built binary: `local` runs it directly,
@@ -252,7 +261,7 @@ jobs:
       - name: Upload results
         # Run this step even if the test step fails
         if: ${{ matrix.variant == 'local' && !cancelled() }}
-        uses: trunk-io/analytics-uploader@817e1a2ec58d888825699ee15ea172809bb3f226 # v2.1.3
+        uses: trunk-io/analytics-uploader@9886de74a788c450c793109577a4d97bfb3e799f # v2.1.8
         with:
           # Path to your test results.
           junit-paths: target/nextest/ci/junit.xml
@@ -310,7 +319,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: stable
           targets: x86_64-pc-windows-gnu
@@ -427,22 +436,17 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust nightly
-        uses: dtolnay/rust-toolchain@be39649afda95dbf70f87cce95f68b8d5797b296 # nightly
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: nightly
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build cargo-nextest
         run: cargo build --package cargo-nextest
-      # build.build-dir was stabilized in Cargo 1.91. The new build directory
-      # layout is nightly-only, and as of the 2026-07-30 nightly it is the
-      # default there, so -Zbuild-dir-new-layout is now redundant. It is kept so
-      # these steps stay pinned to the new layout if that default changes. (The
-      # layout was stabilized and then reverted once already, so it might.)
-      #
-      # The legacy layout is covered separately below, via Cargo's temporary
-      # opt-out env var. Once that env var goes away, this job should install a
-      # stable toolchain for those steps instead: build.build-dir itself is
-      # stable, so only the layout needs nightly.
+      # build.build-dir was stabilized in Cargo 1.91, and the new layout became
+      # the default in Cargo 1.100. The steps below use the new layout unless
+      # they run under an older toolchain.
       - name: Run fixture tests with build-dir
         env:
           CARGO_NEXTEST: target/debug/cargo-nextest
@@ -450,7 +454,6 @@ jobs:
           CARGO_BUILD_BUILD_DIR: ${{ github.workspace }}/build-output
         run: |
           ./scripts/nextest-without-rustup.sh run \
-            -Z build-dir-new-layout \
             --manifest-path fixtures/fixture-project/Cargo.toml \
             --package cdylib-link --package cdylib-example \
             --package with-build-script
@@ -476,37 +479,26 @@ jobs:
           CARGO_BUILD_BUILD_DIR: ${{ github.workspace }}/build-output
         run: |
           ./scripts/nextest-without-rustup.sh run \
-            -Z build-dir-new-layout \
             --manifest-path fixtures/fixture-project/Cargo.toml \
             --package fixture-project --lib
-      # The same dylib test under the new layout without build.build-dir, which
-      # is the configuration nightly users get by default (and the one reported
-      # in #3512).
-      - name: Run dylib fixture tests with the new layout only
-        env:
-          CARGO_NEXTEST: target/debug/cargo-nextest
-          RUSTUP_AVAILABLE: 1
-          RUSTFLAGS: ""
-        run: |
-          ./scripts/nextest-without-rustup.sh run \
-            -Z build-dir-new-layout \
-            --manifest-path fixtures/fixture-project/Cargo.toml \
-            --package fixture-project --lib
-      # And with build.build-dir under the legacy layout, which is what stable
-      # users get today. __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT is
-      # Cargo's own opt-out; see the note above about replacing it with a stable
-      # toolchain once it is removed.
+          ./scripts/check-build-dir-layout.sh new "$CARGO_BUILD_BUILD_DIR"
+      - name: Install Rust 1.99 for the legacy layout
+        run: rustup toolchain install 1.99 --profile minimal
+      # nextest-without-rustup.sh finds Cargo via rustup, so RUSTUP_TOOLCHAIN
+      # selects 1.99 for the fixture build while cargo-nextest itself continues
+      # to be built with nightly.
       - name: Run dylib fixture tests with build-dir under the legacy layout
         env:
           CARGO_NEXTEST: target/debug/cargo-nextest
           RUSTUP_AVAILABLE: 1
+          RUSTUP_TOOLCHAIN: "1.99"
           RUSTFLAGS: ""
           CARGO_BUILD_BUILD_DIR: ${{ github.workspace }}/build-output-legacy
-          __CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT: 1
         run: |
           ./scripts/nextest-without-rustup.sh run \
             --manifest-path fixtures/fixture-project/Cargo.toml \
             --package fixture-project --lib
+          ./scripts/check-build-dir-layout.sh legacy "$CARGO_BUILD_BUILD_DIR"
       # fixture-project is included here so that the archive has to carry the
       # dylib-test dylib. Here, dylib-test is not among the selected packages,
       # so it doesn't enter the set of packages that apply_archive_filters
@@ -526,7 +518,6 @@ jobs:
           CARGO_BUILD_BUILD_DIR: ${{ github.workspace }}/build-output
         run: |
           ./scripts/nextest-without-rustup.sh archive \
-            -Z build-dir-new-layout \
             --manifest-path fixtures/fixture-project/Cargo.toml \
             --archive-file target/build-dir-archive.tar.zst \
             --lib \

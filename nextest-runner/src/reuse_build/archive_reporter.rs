@@ -109,12 +109,28 @@ impl ArchiveReporter {
                     self.redactor.redact_path(path).style(self.styles.bold),
                 )?;
             }
+            ArchiveEvent::SymlinkToDirectory { step, path, warn } => {
+                if warn {
+                    write!(writer, "{:>12} ", "Warning".style(self.styles.warning))?;
+                } else if self.verbose {
+                    write!(writer, "{:>12} ", "Skipped".style(self.styles.skipped))?;
+                } else {
+                    return Ok(()); // Skip
+                }
+
+                writeln!(
+                    writer,
+                    "while archiving {step}, ignoring `{}` because it is a symbolic link \
+                     to a directory",
+                    self.redactor.redact_path(path).style(self.styles.bold),
+                )?;
+            }
             ArchiveEvent::UnknownFileType { step, path } => {
                 write!(writer, "{:>12} ", "Warning".style(self.styles.warning))?;
                 writeln!(
                     writer,
-                    "while archiving {step}, ignoring `{}` because it is not a file, \
-                     directory, or symbolic link",
+                    "while archiving {step}, ignoring `{}` because it is not a file \
+                     or directory",
                     self.redactor.redact_path(path).style(self.styles.bold),
                 )?;
             }
@@ -385,6 +401,18 @@ pub enum ArchiveEvent<'a> {
 
         /// The recursion depth limit that was hit.
         limit: usize,
+
+        /// Whether the reporter should produce a warning about this.
+        warn: bool,
+    },
+
+    /// While performing the archive, a symlink to a directory was skipped.
+    SymlinkToDirectory {
+        /// The current step in the archive process.
+        step: ArchiveStep,
+
+        /// The path of the symlink.
+        path: &'a Utf8Path,
 
         /// Whether the reporter should produce a warning about this.
         warn: bool,
