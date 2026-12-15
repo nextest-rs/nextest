@@ -1518,6 +1518,7 @@ mod tests {
                         failure: FailureDescription::ExitCode { code: 1 },
                         leaked: false,
                     },
+                    run_wrapper_report: None,
                     start_time: Local::now().fixed_offset(),
                     time_taken: Duration::from_secs(1),
                     is_slow: false,
