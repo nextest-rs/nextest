@@ -349,6 +349,15 @@ fn test_cargo_env_vars() {
             std::env::var("__NEXTEST_TESTING_EXTRA_CONFIG_OVERRIDE_FORCE_FALSE").as_deref(),
             Ok("test-PASSED-value-set-by-environment"),
         );
+
+        assert_eq!(
+            std::env::var("__NEXTEST_TESTING_INCLUDE_CONFIG").as_deref(),
+            Ok("test-PASSED-value-set-by-included-config"),
+        );
+        assert_eq!(
+            std::env::var("__NEXTEST_TESTING_INCLUDE_CONFIG_OVERRIDDEN_IN_MAIN").as_deref(),
+            Ok("test-PASSED-value-set-by-main-config")
+        );
     }
 
     // Since this test doesn't have a build script, assert that OUT_DIR isn't present at either

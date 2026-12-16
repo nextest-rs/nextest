@@ -291,8 +291,12 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cargo_config::test_helpers::setup_temp_dir;
-    use std::ffi::OsStr;
+    use crate::{
+        cargo_config::test_helpers::{setup_include_dir, setup_temp_dir},
+        errors::CargoConfigError,
+    };
+    use camino_tempfile::Utf8TempDir;
+    use std::{ffi::OsStr, process::Command};
 
     #[test]
     fn test_env_var_precedence() {
@@ -328,6 +332,140 @@ mod tests {
             .get(OsStr::new("SOME_VAR"))
             .expect("SOME_VAR is specified in test config");
         assert_eq!(var.value, "cli-config");
+    }
+
+    /// Builds configs from a `.cargo` directory laid out by [`setup_include_dir`].
+    ///
+    /// The returned temp dir must be kept alive for as long as the configs are in use.
+    fn include_configs(files: &[(&str, &str)]) -> (Utf8TempDir, CargoConfigs) {
+        let dir = setup_include_dir(files).unwrap();
+        let dir_path = Utf8PathBuf::try_from(dir.path().canonicalize().unwrap()).unwrap();
+        let configs =
+            CargoConfigs::new_with_isolation(&[] as &[&str], &dir_path, &dir_path, Vec::new())
+                .unwrap();
+        (dir, configs)
+    }
+
+    #[test]
+    fn test_env_var_from_included_config() {
+        // Cargo's `include` directive pulls in another config file. Its `[env]` entries must reach
+        // the environment map just like entries in the including file.
+        let (_dir, configs) = include_configs(&[
+            (
+                "config.toml",
+                "include = [\"included.toml\"]\n\n[env]\nMAIN_VAR = \"from-main\"\n",
+            ),
+            ("included.toml", "[env]\nINCLUDED_VAR = \"from-included\"\n"),
+        ]);
+        let env = EnvironmentMap::new(&configs);
+
+        assert_eq!(env.map[OsStr::new("INCLUDED_VAR")].value, "from-included");
+        assert_eq!(env.map[OsStr::new("MAIN_VAR")].value, "from-main");
+    }
+
+    #[test]
+    fn test_include_precedence() {
+        // The including file wins over every file it includes, and a later entry in the include
+        // array wins over an earlier one.
+        let (_dir, configs) = include_configs(&[
+            (
+                "config.toml",
+                "include = [\"first.toml\", \"second.toml\"]\n\n[env]\nSHARED = \"from-main\"\nONLY_MAIN = \"main\"\n",
+            ),
+            (
+                "first.toml",
+                "[env]\nSHARED = \"from-first\"\nAB = \"first\"\nONLY_FIRST = \"first\"\n",
+            ),
+            (
+                "second.toml",
+                "[env]\nSHARED = \"from-second\"\nAB = \"second\"\nONLY_SECOND = \"second\"\n",
+            ),
+        ]);
+        let env = EnvironmentMap::new(&configs);
+
+        assert_eq!(env.map[OsStr::new("SHARED")].value, "from-main");
+        assert_eq!(env.map[OsStr::new("AB")].value, "second");
+        assert_eq!(env.map[OsStr::new("ONLY_MAIN")].value, "main");
+        assert_eq!(env.map[OsStr::new("ONLY_FIRST")].value, "first");
+        assert_eq!(env.map[OsStr::new("ONLY_SECOND")].value, "second");
+    }
+
+    #[test]
+    fn test_include_optional_missing_file_is_skipped() {
+        let (_dir, configs) = include_configs(&[(
+            "config.toml",
+            "include = [{ path = \"missing.toml\", optional = true }]\n\n[env]\nMAIN_VAR = \"from-main\"\n",
+        )]);
+        let env = EnvironmentMap::new(&configs);
+
+        assert_eq!(env.map[OsStr::new("MAIN_VAR")].value, "from-main");
+    }
+
+    #[test]
+    fn test_include_required_missing_file_errors() {
+        let dir = setup_include_dir(&[("config.toml", "include = [\"missing.toml\"]\n")]).unwrap();
+        let dir_path = Utf8PathBuf::try_from(dir.path().canonicalize().unwrap()).unwrap();
+
+        CargoConfigs::new_with_isolation(&[] as &[&str], &dir_path, &dir_path, Vec::new())
+            .expect_err("a missing required include should be an error");
+    }
+
+    #[test]
+    fn test_include_cycle_errors() {
+        let dir = setup_include_dir(&[
+            ("config.toml", "include = [\"included.toml\"]\n"),
+            ("included.toml", "include = [\"config.toml\"]\n"),
+        ])
+        .unwrap();
+        let dir_path = Utf8PathBuf::try_from(dir.path().canonicalize().unwrap()).unwrap();
+
+        CargoConfigs::new_with_isolation(&[] as &[&str], &dir_path, &dir_path, Vec::new())
+            .expect_err("config files that include each other should be an error");
+    }
+
+    #[test]
+    fn test_include_non_toml_errors() {
+        let dir = setup_include_dir(&[
+            ("config.toml", "include = [\"not-a-config.txt\"]\n"),
+            ("not-a-config.txt", ""),
+        ])
+        .unwrap();
+        let dir_path = Utf8PathBuf::try_from(dir.path().canonicalize().unwrap()).unwrap();
+
+        let error =
+            CargoConfigs::new_with_isolation(&[] as &[&str], &dir_path, &dir_path, Vec::new())
+                .expect_err("only .toml files may be included");
+
+        assert!(
+            matches!(error, CargoConfigError::IncludeNotToml { .. }),
+            "expected IncludeNotToml, got: {error}"
+        );
+    }
+
+    #[test]
+    fn test_include_relative_resolves_against_the_defining_file() {
+        // `relative = true` resolves against the parent of the directory holding the config file
+        // that defined the variable, so an included file in a subdirectory has a different base
+        // from the top-level config.
+        let (dir, configs) = include_configs(&[
+            ("config.toml", "include = [\"sub/included.toml\"]\n"),
+            (
+                "sub/included.toml",
+                "[env]\nREL_VAR = { value = \"rel-target\", relative = true }\n",
+            ),
+        ]);
+        let env = EnvironmentMap::new(&configs);
+
+        let mut command = Command::new("test");
+        env.apply_env(&mut command);
+        let value = command
+            .get_envs()
+            .find(|(key, _)| *key == OsStr::new("REL_VAR"))
+            .and_then(|(_, value)| value)
+            .expect("REL_VAR should be set");
+
+        let expected = dir.path().canonicalize().unwrap().join(".cargo/rel-target");
+        assert_eq!(value, expected.as_os_str());
     }
 
     #[test]

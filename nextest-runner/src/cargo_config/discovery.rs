@@ -3,8 +3,9 @@
 
 use crate::errors::{CargoConfigError, CargoConfigParseError, InvalidCargoCliConfigReason};
 use camino::{Utf8Path, Utf8PathBuf};
-use serde::Deserialize;
+use serde::{Deserialize, de::Unexpected};
 use std::collections::BTreeMap;
+use toml::Value;
 use toml_edit::Item;
 use tracing::debug;
 
@@ -166,22 +167,21 @@ fn parse_cli_configs(
     cwd: &Utf8Path,
     cli_configs: impl Iterator<Item = impl AsRef<str>>,
 ) -> Result<Vec<(CargoConfigSource, CargoConfig)>, CargoConfigError> {
-    cli_configs
-        .into_iter()
-        .map(|config_str| {
-            // Each cargo config is expected to be a valid TOML file.
-            let config_str = config_str.as_ref();
+    let mut configs = Vec::new();
+    for config_str in cli_configs {
+        // Each cargo config is expected to be a valid TOML file.
+        let config_str = config_str.as_ref();
 
-            let as_path = cwd.join(config_str);
-            if as_path.exists() {
-                // Read this config as a file.
-                load_file(as_path)
-            } else {
-                let config = parse_cli_config(config_str)?;
-                Ok((CargoConfigSource::CliOption, config))
-            }
-        })
-        .collect()
+        let as_path = cwd.join(config_str);
+        if as_path.exists() {
+            // Read this config as a file, resolving any `include` chain it declares.
+            configs.extend(load_file(as_path)?);
+        } else {
+            let config = parse_cli_config(config_str)?;
+            configs.push((CargoConfigSource::CliOption, config));
+        }
+    }
+    Ok(configs)
 }
 
 fn parse_cli_config(config_str: &str) -> Result<CargoConfig, CargoConfigError> {
@@ -354,34 +354,84 @@ fn discover_impl(
         }
     }
 
-    let configs = config_paths
-        .into_iter()
-        .map(load_file)
-        .collect::<Result<Vec<_>, CargoConfigError>>()?;
+    let mut configs = Vec::new();
+    for path in config_paths {
+        // Resolve any `include` chain each discovered file declares.
+        configs.extend(load_file(path)?);
+    }
 
     Ok(configs)
 }
 
+/// Loads a config file and resolves its `include` chain.
+///
+/// The returned entries are ordered by precedence, highest first: the file itself, then each
+/// included file with later entries in an `include` array taking precedence over earlier entries.
+/// Downstream consumers such as [`EnvironmentMap`](super::EnvironmentMap) apply first-wins
+/// semantics, so this ordering reproduces Cargo's documented merge behaviour without a separate
+/// merge step.
+///
+/// Each included file keeps its own path as its [`CargoConfigSource`], which is what makes
+/// `relative = true` resolve against the directory of the file that defined the variable rather
+/// than the top-level config file.
 fn load_file(
     path: impl Into<Utf8PathBuf>,
-) -> Result<(CargoConfigSource, CargoConfig), CargoConfigError> {
-    let path = path.into();
+) -> Result<Vec<(CargoConfigSource, CargoConfig)>, CargoConfigError> {
+    let mut stack = Vec::new();
+    load_file_impl(path.into(), &mut stack)
+}
+
+fn load_file_impl(
+    path: Utf8PathBuf,
+    stack: &mut Vec<Utf8PathBuf>,
+) -> Result<Vec<(CargoConfigSource, CargoConfig)>, CargoConfigError> {
     let path = path
         .canonicalize_utf8()
         .map_err(|error| CargoConfigError::FailedPathCanonicalization { path, error })?;
+
+    if stack.contains(&path) {
+        return Err(CargoConfigError::IncludeCycle { path });
+    }
 
     let config_contents =
         std::fs::read_to_string(&path).map_err(|error| CargoConfigError::ConfigReadError {
             path: path.clone(),
             error,
         })?;
-    let config: CargoConfig = toml::from_str(&config_contents).map_err(|error| {
+    let mut config: CargoConfig = toml::from_str(&config_contents).map_err(|error| {
         CargoConfigError::from(Box::new(CargoConfigParseError {
             path: path.clone(),
             error,
         }))
     })?;
-    Ok((CargoConfigSource::File(path), config))
+
+    let includes = std::mem::take(&mut config.include);
+    let mut configs = vec![(CargoConfigSource::File(path.clone()), config)];
+
+    let parent = path
+        .parent()
+        .expect("a canonicalized config file always has a parent directory");
+    stack.push(path.clone());
+    // Cargo loads included files left to right, with later entries taking precedence. Emitting
+    // them in reverse keeps that order under the first-wins semantics applied downstream.
+    for include in includes.into_iter().rev() {
+        if include.path.extension() != Some("toml") {
+            return Err(CargoConfigError::IncludeNotToml {
+                config_path: path.clone(),
+                path: include.path,
+            });
+        }
+
+        let include_path = parent.join(&include.path);
+        if include.optional && !include_path.exists() {
+            continue;
+        }
+
+        configs.extend(load_file_impl(include_path, stack)?);
+    }
+    stack.pop();
+
+    Ok(configs)
 }
 
 #[derive(Clone, Deserialize, Debug)]
@@ -420,6 +470,12 @@ impl CargoConfigEnv {
 
 #[derive(Deserialize, Debug)]
 pub(crate) struct CargoConfig {
+    /// Config files pulled in by the top-level `include` key.
+    ///
+    /// These are resolved during discovery and never used from the parsed value itself.
+    #[serde(default)]
+    pub(crate) include: Vec<IncludeEntry>,
+
     #[serde(default)]
     pub(crate) build: CargoConfigBuild,
     pub(crate) target: Option<BTreeMap<String, CargoConfigRunner>>,
@@ -427,6 +483,85 @@ pub(crate) struct CargoConfig {
     pub(crate) env: BTreeMap<String, CargoConfigEnv>,
     #[serde(default)]
     pub(crate) term: CargoConfigTerm,
+}
+
+/// An entry in the top-level `include` array of a Cargo config file.
+///
+/// Cargo accepts either a bare path string or a table with a `path` key and an optional
+/// `optional` flag. See
+/// <https://doc.rust-lang.org/cargo/reference/config.html#including-extra-configuration-files>.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct IncludeEntry {
+    /// The path of the config file to include, relative to the including file.
+    pub(crate) path: Utf8PathBuf,
+
+    /// If true, a missing file is skipped rather than reported as an error.
+    pub(crate) optional: bool,
+}
+
+impl<'de> Deserialize<'de> for IncludeEntry {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        // Deserialize to a `Value` first: it is self-describing, so both the bare string and the
+        // table form can be handled without `deserialize_any`, which TOML's deserializer does not
+        // support, and without `#[serde(untagged)]`, which produces poor error messages.
+        let value = Value::deserialize(deserializer)?;
+        match value {
+            Value::String(path) => Ok(Self {
+                path: Utf8PathBuf::from(path),
+                optional: false,
+            }),
+            Value::Table(table) => {
+                let mut path = None;
+                let mut optional = false;
+                for (key, value) in table {
+                    match key.as_str() {
+                        "path" => {
+                            let text = value.as_str().ok_or_else(|| {
+                                serde::de::Error::invalid_type(unexpected_of(&value), &"a string")
+                            })?;
+                            path = Some(Utf8PathBuf::from(text));
+                        }
+                        "optional" => {
+                            optional = value.as_bool().ok_or_else(|| {
+                                serde::de::Error::invalid_type(unexpected_of(&value), &"a boolean")
+                            })?;
+                        }
+                        unknown => {
+                            return Err(serde::de::Error::unknown_field(
+                                unknown,
+                                &["path", "optional"],
+                            ));
+                        }
+                    }
+                }
+
+                let Some(path) = path else {
+                    return Err(serde::de::Error::missing_field("path"));
+                };
+                Ok(Self { path, optional })
+            }
+            other => Err(serde::de::Error::invalid_type(
+                unexpected_of(&other),
+                &"a path string or a table with a `path` key",
+            )),
+        }
+    }
+}
+
+/// Converts a TOML value into a serde [`Unexpected`] so type errors can name what was found.
+fn unexpected_of(value: &Value) -> Unexpected<'_> {
+    match value {
+        Value::String(value) => Unexpected::Str(value),
+        Value::Integer(value) => Unexpected::Signed(*value),
+        Value::Float(value) => Unexpected::Float(*value),
+        Value::Boolean(value) => Unexpected::Bool(*value),
+        Value::Datetime(_) => Unexpected::Other("a datetime"),
+        Value::Array(_) => Unexpected::Seq,
+        Value::Table(_) => Unexpected::Map,
+    }
 }
 
 #[derive(Deserialize, Default, Debug)]
