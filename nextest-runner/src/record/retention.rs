@@ -525,6 +525,43 @@ mod tests {
     }
 
     #[test]
+    fn test_count_limit_orders_by_instant_across_dst_fall_back() {
+        let policy = RecordRetentionPolicy {
+            max_count: Some(1),
+            ..Default::default()
+        };
+
+        // On 2024-11-03, US clocks fell back an hour. So 01:30 EDT (05:30Z) is
+        // an earlier instant than 01:15 EST (06:15Z), even though its
+        // wall-clock time is later. Retention must keep the later instant.
+        let earlier_id = ReportUuid::new_v4();
+        let later_id = ReportUuid::new_v4();
+        let runs = vec![
+            make_run(
+                earlier_id,
+                "2024-11-03T01:30:00-04:00"
+                    .parse()
+                    .expect("valid timestamp"),
+                1000,
+                completed_status(),
+            ),
+            make_run(
+                later_id,
+                "2024-11-03T01:15:00-05:00"
+                    .parse()
+                    .expect("valid timestamp"),
+                1000,
+                completed_status(),
+            ),
+        ];
+
+        assert_eq!(
+            policy.compute_runs_to_delete(&runs, now_time()),
+            vec![earlier_id]
+        );
+    }
+
+    #[test]
     fn test_count_limit() {
         let policy = RecordRetentionPolicy {
             max_count: Some(2),
