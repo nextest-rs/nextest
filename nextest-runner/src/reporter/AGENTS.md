@@ -254,7 +254,6 @@ Heuristic extraction uses regex patterns:
 
 `test_helpers.rs` provides `Arbitrary` implementations for:
 - `Duration` via `arb_duration()`.
-- `DateTime<FixedOffset>` via `arb_datetime_fixed_offset()` (with minute-precision offsets for JSON round-tripping).
 - `SmolStr` via `arb_smol_str()`.
 - `ConfigIdentifier`, `ScriptId`.
 

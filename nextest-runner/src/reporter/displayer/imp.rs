@@ -35,7 +35,7 @@ use crate::{
     list::TestInstanceId,
     output_spec::{LiveSpec, RecordingSpec},
     record::{LoadOutput, OutputEventKind, ReplayHeader, ShortestRunIdPrefix},
-    redact::Redactor,
+    redact::{DisplayTimestamp, Redactor},
     reporter::{events::*, helpers::Styles, imp::ReporterOutput},
     run_mode::NextestRunMode,
     runner::StressCount,
@@ -261,7 +261,7 @@ impl<'a> DisplayReporter<'a> {
             writeln!(
                 writer,
                 "{}  status: {}",
-                header.started_at.format("%Y-%m-%d %H:%M:%S"),
+                DisplayTimestamp(header.started_at),
                 status_str.style(styles.count)
             )?;
 

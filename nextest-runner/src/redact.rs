@@ -13,8 +13,8 @@ use crate::{
     list::RustBuildMeta,
 };
 use camino::{Utf8Path, Utf8PathBuf};
-use chrono::{DateTime, TimeZone};
 use regex::Regex;
+use rfc3339_jiff::Rfc3339Timestamp;
 use std::{
     collections::BTreeMap,
     fmt,
@@ -194,15 +194,11 @@ impl Redactor {
     ///
     /// The placeholder `XXXX-XX-XX XX:XX:XX` is 19 characters, matching the
     /// width of the `%Y-%m-%d %H:%M:%S` format.
-    pub fn redact_timestamp<Tz>(&self, orig: &DateTime<Tz>) -> RedactorOutput<DisplayTimestamp<Tz>>
-    where
-        Tz: TimeZone + Clone,
-        Tz::Offset: fmt::Display,
-    {
+    pub fn redact_timestamp(&self, orig: Rfc3339Timestamp) -> RedactorOutput<DisplayTimestamp> {
         if self.kind.is_active() {
             RedactorOutput::Redacted(TIMESTAMP_REDACTION.to_string())
         } else {
-            RedactorOutput::Unredacted(DisplayTimestamp(orig.clone()))
+            RedactorOutput::Unredacted(DisplayTimestamp(orig))
         }
     }
 
@@ -244,15 +240,13 @@ impl Redactor {
     ///
     /// Produces `XXXX-XX-XX XX:XX:XX` when active, otherwise formats as
     /// `%Y-%m-%d %H:%M:%S %:z`.
-    pub fn redact_detailed_timestamp<Tz>(&self, orig: &DateTime<Tz>) -> String
-    where
-        Tz: TimeZone,
-        Tz::Offset: fmt::Display,
-    {
+    pub fn redact_detailed_timestamp(&self, orig: Rfc3339Timestamp) -> String {
         if self.kind.is_active() {
             TIMESTAMP_REDACTION.to_string()
         } else {
-            orig.format("%Y-%m-%d %H:%M:%S %:z").to_string()
+            orig.to_zoned_datetime()
+                .strftime("%Y-%m-%d %H:%M:%S %:z")
+                .to_string()
         }
     }
 
@@ -346,14 +340,15 @@ fn is_absolute_path(s: &str) -> bool {
 
 /// Wrapper for timestamps that formats with `%Y-%m-%d %H:%M:%S`.
 #[derive(Clone, Debug)]
-pub struct DisplayTimestamp<Tz: TimeZone>(pub DateTime<Tz>);
+pub struct DisplayTimestamp(pub Rfc3339Timestamp);
 
-impl<Tz: TimeZone> fmt::Display for DisplayTimestamp<Tz>
-where
-    Tz::Offset: fmt::Display,
-{
+impl fmt::Display for DisplayTimestamp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0.format("%Y-%m-%d %H:%M:%S"))
+        write!(
+            f,
+            "{}",
+            self.0.to_zoned_datetime().strftime("%Y-%m-%d %H:%M:%S")
+        )
     }
 }
 

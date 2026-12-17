@@ -9,11 +9,11 @@ use super::{
 };
 use crate::build_scope::BuildScope;
 use camino::Utf8Path;
-use chrono::{DateTime, FixedOffset, Utc};
 use eazip::{CompressionMethod, write::FileOptions};
 use iddqd::{IdOrdItem, IdOrdMap, id_upcast};
 use nextest_metadata::{RustBinaryId, TestCaseName};
 use quick_junit::ReportUuid;
+use rfc3339_jiff::Rfc3339Timestamp;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -369,7 +369,7 @@ pub(super) struct RecordedRunList {
     /// Used to implement once-daily implicit pruning. Explicit pruning via CLI
     /// always runs regardless of this value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) last_pruned_at: Option<DateTime<Utc>>,
+    pub(super) last_pruned_at: Option<Rfc3339Timestamp>,
 
     /// The list of runs.
     #[serde(default)]
@@ -379,7 +379,7 @@ pub(super) struct RecordedRunList {
 /// Data extracted from a `RecordedRunList`.
 pub(super) struct RunListData {
     pub(super) runs: Vec<RecordedRunInfo>,
-    pub(super) last_pruned_at: Option<DateTime<Utc>>,
+    pub(super) last_pruned_at: Option<Rfc3339Timestamp>,
 }
 
 impl RecordedRunList {
@@ -407,7 +407,7 @@ impl RecordedRunList {
     /// this effectively upgrades it when written back.
     pub(super) fn from_data(
         runs: &[RecordedRunInfo],
-        last_pruned_at: Option<DateTime<Utc>>,
+        last_pruned_at: Option<Rfc3339Timestamp>,
     ) -> Self {
         Self {
             format_version: RUNS_JSON_FORMAT_VERSION,
@@ -452,13 +452,13 @@ pub(super) struct RecordedRun {
     /// The version of nextest that created this run.
     pub(super) nextest_version: Version,
     /// When the run started.
-    pub(super) started_at: DateTime<FixedOffset>,
+    pub(super) started_at: Rfc3339Timestamp,
     /// When this run was last written to.
     ///
     /// Used for LRU eviction. Updated when the run is created, when the run
     /// completes, and in the future when operations like `rerun` reference
     /// this run.
-    pub(super) last_written_at: DateTime<FixedOffset>,
+    pub(super) last_written_at: Rfc3339Timestamp,
     /// Duration of the run in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) duration_secs: Option<f64>,
@@ -1278,10 +1278,10 @@ mod tests {
             store_format_version: STORE_FORMAT_VERSION.major,
             store_format_minor_version: STORE_FORMAT_VERSION.minor,
             nextest_version: Version::new(0, 9, 111),
-            started_at: DateTime::parse_from_rfc3339("2024-12-19T14:22:33-08:00")
+            started_at: "2024-12-19T14:22:33-08:00"
+                .parse()
                 .expect("valid timestamp"),
-            last_written_at: DateTime::parse_from_rfc3339("2024-12-19T22:22:33Z")
-                .expect("valid timestamp"),
+            last_written_at: "2024-12-19T22:22:33Z".parse().expect("valid timestamp"),
             duration_secs: Some(12.345),
             cli_args: vec![
                 "cargo".to_owned(),

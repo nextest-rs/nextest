@@ -20,7 +20,7 @@
 //! 6. **Sorting:** Children by own `started_at` descending; roots by max subtree
 //!    `started_at` descending (tree with most recently added run comes first).
 
-use chrono::{DateTime, FixedOffset};
+use jiff::Timestamp;
 use quick_junit::ReportUuid;
 use std::collections::{HashMap, HashSet};
 
@@ -32,7 +32,7 @@ pub(super) struct RunInfo {
     /// The parent run ID, if this is a rerun.
     pub parent_run_id: Option<ReportUuid>,
     /// When the run started (used for sorting).
-    pub started_at: DateTime<FixedOffset>,
+    pub started_at: Timestamp,
 }
 
 /// A tree structure organizing runs by parent-child relationships.
@@ -128,8 +128,8 @@ impl RunTree {
         children: &HashMap<ReportUuid, Vec<ReportUuid>>,
         run_map: &HashMap<ReportUuid, &RunInfo>,
         reachable: &mut HashSet<ReportUuid>,
-    ) -> Option<DateTime<FixedOffset>> {
-        let mut max_time: Option<DateTime<FixedOffset>> = None;
+    ) -> Option<Timestamp> {
+        let mut max_time: Option<Timestamp> = None;
 
         let mut stack: Vec<ReportUuid> = match root {
             RootEntry::Real(run_id) => vec![*run_id],
@@ -160,7 +160,7 @@ impl RunTree {
 
     /// Builds the traversal order using iterative DFS.
     fn build_traversal(
-        roots: &[(RootEntry, Option<DateTime<FixedOffset>>)],
+        roots: &[(RootEntry, Option<Timestamp>)],
         children: &HashMap<ReportUuid, Vec<ReportUuid>>,
     ) -> Vec<TreeIterItem> {
         struct NodeState {
@@ -287,7 +287,7 @@ impl TreeIterItem {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use jiff::SignedDuration;
     use proptest::prelude::*;
     use test_strategy::proptest;
 
@@ -304,10 +304,10 @@ mod tests {
         RunInfo {
             run_id,
             parent_run_id,
-            started_at: chrono::FixedOffset::east_opt(0)
-                .unwrap()
-                .with_ymd_and_hms(2024, 6, 15, (12 - hours_ago).try_into().unwrap_or(0), 0, 0)
-                .unwrap(),
+            started_at: "2024-06-15T00:00:00Z"
+                .parse::<Timestamp>()
+                .expect("valid timestamp")
+                + SignedDuration::from_hours((12 - hours_ago).max(0)),
         }
     }
 
@@ -934,11 +934,10 @@ mod tests {
                         .parse()
                         .expect("valid UUID")
                 }),
-                started_at: chrono::FixedOffset::east_opt(0)
-                    .unwrap()
-                    .with_ymd_and_hms(2024, 6, 15, 12, 0, 0)
-                    .unwrap()
-                    + chrono::Duration::hours(base_time + time_offset),
+                started_at: "2024-06-15T12:00:00Z"
+                    .parse::<Timestamp>()
+                    .expect("valid timestamp")
+                    + SignedDuration::from_hours(base_time + time_offset),
             });
 
             for child in &self.children {

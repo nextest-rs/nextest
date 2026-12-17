@@ -23,11 +23,11 @@ use crate::{
     time::local_now,
 };
 use async_scoped::TokioScope;
-use chrono::{DateTime, FixedOffset};
 use future_queue::{FutureQueueContext, StreamExt};
 use futures::{future::Fuse, prelude::*};
 use nextest_metadata::FilterMatch;
 use quick_junit::ReportUuid;
+use rfc3339_jiff::Rfc3339Timestamp;
 use semver::Version;
 use std::{
     collections::BTreeSet, convert::Infallible, fmt, num::NonZero, pin::Pin, str::FromStr,
@@ -457,7 +457,7 @@ impl<'a> TestRunner<'a> {
     }
 
     /// Returns the timestamp when this test run was started.
-    pub fn started_at(&self) -> DateTime<FixedOffset> {
+    pub fn started_at(&self) -> Rfc3339Timestamp {
         self.inner.started_at
     }
 
@@ -554,7 +554,7 @@ impl<'a> TestRunner<'a> {
 #[derive(Debug)]
 struct TestRunnerInner<'a> {
     run_id: ReportUuid,
-    started_at: DateTime<FixedOffset>,
+    started_at: Rfc3339Timestamp,
     profile: &'a EvaluatableProfile<'a>,
     test_list: &'a TestList<'a>,
     test_threads: usize,

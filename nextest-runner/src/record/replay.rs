@@ -612,8 +612,8 @@ use crate::{
         TestOutputDisplay,
     },
 };
-use chrono::{DateTime, FixedOffset};
 use quick_junit::ReportUuid;
+use rfc3339_jiff::Rfc3339Timestamp;
 
 /// Header information for a replay session.
 ///
@@ -629,7 +629,7 @@ pub struct ReplayHeader {
     /// (e.g., when replaying a single run without store context).
     pub unique_prefix: Option<ShortestRunIdPrefix>,
     /// When the run started.
-    pub started_at: DateTime<FixedOffset>,
+    pub started_at: Rfc3339Timestamp,
     /// The status of the run.
     pub status: RecordedRunStatus,
 }

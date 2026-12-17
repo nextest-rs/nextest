@@ -19,7 +19,7 @@ use crate::{
     redact::{Redactor, SizeDisplay},
 };
 use camino::Utf8Path;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use owo_colors::{OwoColorize, Style};
 use quick_junit::ReportUuid;
 use std::{
@@ -365,7 +365,7 @@ impl fmt::Display for DisplayRecordedRunInfo<'_> {
 
         let status_display = self.format_status();
 
-        let timestamp_display = self.redactor.redact_timestamp(&run.started_at);
+        let timestamp_display = self.redactor.redact_timestamp(run.started_at);
         let duration_display = self.redactor.redact_store_duration(run.duration_secs);
         let size_display = self.redactor.redact_size(run.sizes.total_compressed());
 
@@ -565,7 +565,7 @@ pub struct DisplayRecordedRunInfoDetailed<'a> {
     run: &'a RecordedRunInfo,
     run_id_index: &'a RunIdIndex,
     replayability: &'a ReplayabilityStatus,
-    now: DateTime<Utc>,
+    now: Timestamp,
     styles: &'a Styles,
     theme_characters: &'a ThemeCharacters,
     redactor: &'a Redactor,
@@ -576,7 +576,7 @@ impl<'a> DisplayRecordedRunInfoDetailed<'a> {
         run: &'a RecordedRunInfo,
         run_id_index: &'a RunIdIndex,
         replayability: &'a ReplayabilityStatus,
-        now: DateTime<Utc>,
+        now: Timestamp,
         styles: &'a Styles,
         theme_characters: &'a ThemeCharacters,
         redactor: &'a Redactor,
@@ -861,11 +861,11 @@ impl fmt::Display for DisplayRecordedRunInfoDetailed<'_> {
 
         self.write_status_field(f)?;
         // Compute and display started at with relative duration.
-        let timestamp = self.redactor.redact_detailed_timestamp(&run.started_at);
+        let timestamp = self.redactor.redact_detailed_timestamp(run.started_at);
         let relative_duration = self
             .now
-            .signed_duration_since(run.started_at.with_timezone(&Utc))
-            .to_std()
+            .duration_since(run.started_at.timestamp())
+            .try_into()
             .unwrap_or(std::time::Duration::ZERO);
         let relative_display = self.redactor.redact_relative_duration(relative_duration);
         self.write_field(
@@ -878,13 +878,11 @@ impl fmt::Display for DisplayRecordedRunInfoDetailed<'_> {
             ),
         )?;
         // Compute and display last written at with relative duration.
-        let last_written_timestamp = self
-            .redactor
-            .redact_detailed_timestamp(&run.last_written_at);
+        let last_written_timestamp = self.redactor.redact_detailed_timestamp(run.last_written_at);
         let last_written_relative_duration = self
             .now
-            .signed_duration_since(run.last_written_at.with_timezone(&Utc))
-            .to_std()
+            .duration_since(run.last_written_at.timestamp())
+            .try_into()
             .unwrap_or(std::time::Duration::ZERO);
         let last_written_relative_display = self
             .redactor
@@ -989,7 +987,7 @@ impl fmt::Display for DisplayRunList<'_> {
                 .map(|run| RunInfo {
                     run_id: run.run_id,
                     parent_run_id: run.parent_run_id,
-                    started_at: run.started_at,
+                    started_at: run.started_at.timestamp(),
                 })
                 .collect::<Vec<_>>(),
         );
@@ -1125,7 +1123,6 @@ mod tests {
         },
         redact::Redactor,
     };
-    use chrono::{DateTime, Utc};
     use semver::Version;
     use std::{collections::BTreeMap, num::NonZero};
 
@@ -1133,10 +1130,8 @@ mod tests {
     ///
     /// This time is 30 seconds after the latest test timestamp used in the tests,
     /// which is "2024-06-25T13:00:00+00:00".
-    fn test_now() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2024-06-25T13:00:30+00:00")
-            .expect("valid datetime")
-            .with_timezone(&Utc)
+    fn test_now() -> Timestamp {
+        "2024-06-25T13:00:30Z".parse().expect("valid timestamp")
     }
 
     /// Creates a `RecordedRunInfo` for testing display functions.
@@ -1166,7 +1161,7 @@ mod tests {
         duration_secs: f64,
         status: RecordedRunStatus,
     ) -> RecordedRunInfo {
-        let started_at = DateTime::parse_from_rfc3339(started_at).expect("valid datetime");
+        let started_at = started_at.parse().expect("valid datetime");
         // For simplicity in tests, put all size in the store component.
         RecordedRunInfo {
             run_id: uuid.parse().expect("valid UUID"),
@@ -1212,7 +1207,7 @@ mod tests {
         parent_run_id: Option<&str>,
         status: RecordedRunStatus,
     ) -> RecordedRunInfo {
-        let started_at = DateTime::parse_from_rfc3339(started_at).expect("valid datetime");
+        let started_at = started_at.parse().expect("valid datetime");
         RecordedRunInfo {
             run_id: uuid.parse().expect("valid UUID"),
             store_format_version: STORE_FORMAT_VERSION,
@@ -2395,7 +2390,7 @@ mod tests {
         passed: usize,
         failed: usize,
     ) -> RecordedRunInfo {
-        let started_at = DateTime::parse_from_rfc3339(started_at).expect("valid datetime");
+        let started_at = started_at.parse().expect("valid datetime");
         RecordedRunInfo {
             run_id: uuid.parse().expect("valid UUID"),
             store_format_version: STORE_FORMAT_VERSION,

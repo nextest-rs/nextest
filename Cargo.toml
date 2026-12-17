@@ -44,7 +44,6 @@ cargo-nextest = { path = "cargo-nextest", default-features = false, features = [
 ] }
 cargo_metadata = "0.23.1"
 cfg-if = "1.0.5"
-chrono = { version = "0.4.45", features = ["serde"] }
 clap = { version = "4.6.10", features = ["derive", "unstable-markdown"] }
 color-eyre = "0.6.5"
 # config's "preserve_order" feature is needed for preserving the order of
@@ -86,6 +85,7 @@ indoc = "2.0.8"
 insta = { version = "1.48.0", default-features = false }
 is_ci = "1.2.0"
 itertools = "0.15.0"
+jiff = "1.1.1"
 jsonschema = "0.58.6"
 libc = "0.2.191"
 libtest-mimic = "0.8.2"
@@ -109,11 +109,12 @@ pin-project-lite = "0.2.18"
 pretty_assertions = "1.4.1"
 proptest = "1.11.0"
 pulldown-cmark = { version = "0.13.6", default-features = false }
-quick-junit = "0.8.0"
+quick-junit = "0.9.0"
 rand = "0.10.4"
 recursion = "0.5.4"
 regex = "1.13.2"
 regex-syntax = "0.8.12"
+rfc3339-jiff = "0.2.0"
 sapling-streampager = "0.12.0"
 rustls = { version = "0.23.46", default-features = false }
 # rustls-webpki 0.103.16 distrusts the compromised eMudhra intermediates (2026-10-20).

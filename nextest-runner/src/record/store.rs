@@ -29,9 +29,10 @@ use crate::{
     time::local_now,
 };
 use camino::{Utf8Path, Utf8PathBuf};
-use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use debug_ignore::DebugIgnore;
+use jiff::{SignedDuration, Timestamp};
 use quick_junit::ReportUuid;
+use rfc3339_jiff::Rfc3339Timestamp;
 use semver::Version;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -208,7 +209,7 @@ pub struct ExclusiveLockedRunStore<'store> {
     #[expect(dead_code)]
     locked_file: DebugIgnore<File>,
     runs: Vec<RecordedRunInfo>,
-    last_pruned_at: Option<DateTime<Utc>>,
+    last_pruned_at: Option<Rfc3339Timestamp>,
     write_permission: RunsJsonWritePermission,
 }
 
@@ -322,9 +323,9 @@ impl<'store> ExclusiveLockedRunStore<'store> {
             });
         }
 
-        let now = Utc::now();
+        let now = Rfc3339Timestamp::now_utc();
         let to_delete: HashSet<_> = policy
-            .compute_runs_to_delete(&self.runs, now)
+            .compute_runs_to_delete(&self.runs, now.timestamp())
             .into_iter()
             .collect();
 
@@ -361,19 +362,16 @@ impl<'store> ExclusiveLockedRunStore<'store> {
         &mut self,
         policy: &RecordRetentionPolicy,
     ) -> Result<Option<PruneResult>, RunStoreError> {
-        const PRUNE_INTERVAL: TimeDelta = match TimeDelta::try_days(1) {
-            Some(d) => d,
-            None => panic!("1 day should always be a valid TimeDelta"),
-        };
+        const PRUNE_INTERVAL: SignedDuration = SignedDuration::from_hours(24);
         const LIMIT_EXCEEDED_FACTOR: f64 = 1.5;
 
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         // Check if pruning is needed.
         let time_since_last_prune = self
             .last_pruned_at
-            .map(|last| now.signed_duration_since(last))
-            .unwrap_or(TimeDelta::MAX);
+            .map(|last| now.duration_since(last.timestamp()))
+            .unwrap_or(SignedDuration::MAX);
 
         let should_prune = time_since_last_prune >= PRUNE_INTERVAL
             || policy.limits_exceeded_by_factor(&self.runs, LIMIT_EXCEEDED_FACTOR);
@@ -401,7 +399,7 @@ impl<'store> ExclusiveLockedRunStore<'store> {
         mut self,
         run_id: ReportUuid,
         nextest_version: Version,
-        started_at: DateTime<FixedOffset>,
+        started_at: Rfc3339Timestamp,
         cli_args: Vec<String>,
         env_vars: BTreeMap<String, String>,
         max_output_size: bytesize::ByteSize,
@@ -477,12 +475,12 @@ pub struct RecordedRunInfo {
     /// The version of nextest that created this run.
     pub nextest_version: Version,
     /// When the run started.
-    pub started_at: DateTime<FixedOffset>,
+    pub started_at: Rfc3339Timestamp,
     /// When this run was last written to.
     ///
     /// Used for LRU eviction. Updated when the run is created, when the run
     /// completes, and when a rerun references this run.
-    pub last_written_at: DateTime<FixedOffset>,
+    pub last_written_at: Rfc3339Timestamp,
     /// Duration of the run in seconds.
     ///
     /// This is `None` for incomplete runs.
@@ -798,7 +796,7 @@ impl RecordedRunInfo {
         &'a self,
         run_id_index: &'a RunIdIndex,
         replayability: &'a ReplayabilityStatus,
-        now: DateTime<Utc>,
+        now: Timestamp,
         styles: &'a Styles,
         theme_characters: &'a ThemeCharacters,
         redactor: &'a Redactor,
@@ -818,7 +816,7 @@ impl RecordedRunInfo {
 /// Result of reading runs.json.zst.
 struct ReadRunsJsonResult {
     runs: Vec<RecordedRunInfo>,
-    last_pruned_at: Option<DateTime<Utc>>,
+    last_pruned_at: Option<Rfc3339Timestamp>,
     write_permission: RunsJsonWritePermission,
 }
 
@@ -868,7 +866,7 @@ fn read_runs_json(runs_dir: &Utf8Path) -> Result<ReadRunsJsonResult, RunStoreErr
 fn write_runs_json(
     runs_dir: &Utf8Path,
     runs: &[RecordedRunInfo],
-    last_pruned_at: Option<DateTime<Utc>>,
+    last_pruned_at: Option<Rfc3339Timestamp>,
 ) -> Result<(), RunStoreError> {
     let runs_json_path = runs_dir.join(RUNS_JSON_FILE_NAME);
     let list = RecordedRunList::from_data(runs, last_pruned_at);
@@ -988,7 +986,7 @@ impl RunStoreSnapshot {
                         .into_iter()
                         .filter_map(|run_id| self.get_run(run_id).cloned())
                         .collect();
-                    candidates.sort_by_key(|run| std::cmp::Reverse(run.started_at));
+                    candidates.sort_by_key(|run| std::cmp::Reverse(run.started_at.timestamp()));
                     RunIdResolutionError::Ambiguous {
                         prefix: prefix.to_string(),
                         count,
@@ -1019,7 +1017,7 @@ impl RunStoreSnapshot {
     pub fn most_recent_run(&self) -> Result<ResolveRunIdResult, RunIdResolutionError> {
         self.runs
             .iter()
-            .max_by_key(|r| r.started_at)
+            .max_by_key(|r| r.started_at.timestamp())
             .map(|r| ResolveRunIdResult { run_id: r.run_id })
             .ok_or(RunIdResolutionError::NoRuns)
     }
@@ -1118,7 +1116,7 @@ impl SnapshotWithReplayability<'_> {
         let latest_run_id = snapshot
             .runs()
             .iter()
-            .max_by_key(|r| r.started_at)
+            .max_by_key(|r| r.started_at.timestamp())
             .map(|r| r.run_id);
 
         SnapshotWithReplayability {
