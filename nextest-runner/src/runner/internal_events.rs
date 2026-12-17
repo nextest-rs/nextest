@@ -190,7 +190,7 @@ impl InternalExecuteStatus<'_> {
             retry_data: self.test.retry_data(),
             output,
             result: self.result.into(),
-            start_time: self.stopwatch_end.start_time.fixed_offset(),
+            start_time: self.stopwatch_end.start_time,
             time_taken: self.stopwatch_end.active,
             is_slow: self.slow_after.is_some(),
             delay_before_start: self.test.delay_before_start(),
@@ -226,7 +226,7 @@ impl InternalSetupScriptExecuteStatus<'_> {
         SetupScriptExecuteStatus {
             output,
             result: self.result.into(),
-            start_time: self.stopwatch_end.start_time.fixed_offset(),
+            start_time: self.stopwatch_end.start_time,
             time_taken: self.stopwatch_end.active,
             is_slow: self.slow_after.is_some(),
             env_map: self.env_map,

@@ -806,9 +806,9 @@ mod test {
             },
         },
         test_output::{ChildExecutionOutput, ChildOutput, ChildSplitOutput},
+        time::local_now,
     };
     use bytes::{Bytes, BytesMut};
-    use chrono::Local;
     use color_eyre::eyre::eyre;
     use nextest_metadata::TestCaseName;
     use std::{io, sync::Arc, time::Duration};
@@ -968,7 +968,7 @@ note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose bac
             },
             output: make_test_output(ExecutionResult::Pass),
             result: ExecutionResultDescription::Pass,
-            start_time: Local::now().fixed_offset(),
+            start_time: local_now(),
             time_taken: Duration::from_secs(1),
             is_slow: false,
             delay_before_start: Duration::ZERO,
@@ -991,7 +991,7 @@ note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose bac
                 failure: FailureDescription::ExitCode { code: 1 },
                 leaked: false,
             },
-            start_time: Local::now().fixed_offset(),
+            start_time: local_now(),
             time_taken: Duration::from_secs(1),
             is_slow: false,
             delay_before_start: Duration::ZERO,
