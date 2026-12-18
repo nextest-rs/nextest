@@ -1,3 +1,5 @@
+include = ["included-config.toml"]
+
 [target.x86_64-pc-windows-gnu]
 runner = "wine"
 
@@ -31,6 +33,10 @@ __NEXTEST_TESTING_EXTRA_CONFIG_OVERRIDE_FORCE_IN_MAIN = { value = "test-FAILED-v
 __NEXTEST_TESTING_EXTRA_CONFIG_OVERRIDE_FORCE_IN_BOTH = { value = "test-FAILED-value-set-by-main-config", force = true }
 __NEXTEST_TESTING_EXTRA_CONFIG_OVERRIDE_FORCE_NONE = { value = "test-FAILED-value-set-by-main-config" }
 __NEXTEST_TESTING_EXTRA_CONFIG_OVERRIDE_FORCE_FALSE = { value = "test-FAILED-value-set-by-main-config", force = true }
+
+# See included-config.toml in this directory for more about the __NEXTEST_TESTING_INCLUDE_CONFIG
+# variables. The including config should always override the included one.
+__NEXTEST_TESTING_INCLUDE_CONFIG_OVERRIDDEN_IN_MAIN = { value = "test-PASSED-value-set-by-main-config" }
 
 [term]
 # Disable OSC 9;4 terminal integration for output reproducibility in case it's enabled globally.

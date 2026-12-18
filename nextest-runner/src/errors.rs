@@ -1975,6 +1975,23 @@ pub enum CargoConfigError {
     /// Failed to deserialize config file
     #[error(transparent)]
     ConfigParseError(#[from] Box<CargoConfigParseError>),
+
+    /// An `include` entry points at a file that is not a TOML config.
+    #[error("included config `{path}` in `{config_path}` should end with `.toml`")]
+    IncludeNotToml {
+        /// The config file that declared the include.
+        config_path: Utf8PathBuf,
+
+        /// The included path, as written in the config file.
+        path: Utf8PathBuf,
+    },
+
+    /// Config files include each other in a cycle.
+    #[error("config file `{path}` includes itself, directly or indirectly")]
+    IncludeCycle {
+        /// The config file that was reached more than once while resolving includes.
+        path: Utf8PathBuf,
+    },
 }
 
 /// Failed to deserialize config file
