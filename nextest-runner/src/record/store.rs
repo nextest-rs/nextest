@@ -26,9 +26,10 @@ use crate::{
     errors::{RunIdResolutionError, RunStoreError},
     helpers::{ThemeCharacters, decimal_char_width},
     redact::Redactor,
+    time::local_now,
 };
 use camino::{Utf8Path, Utf8PathBuf};
-use chrono::{DateTime, FixedOffset, Local, TimeDelta, Utc};
+use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use debug_ignore::DebugIgnore;
 use quick_junit::ReportUuid;
 use semver::Version;
@@ -282,7 +283,7 @@ impl<'store> ExclusiveLockedRunStore<'store> {
                 };
                 run.status = status;
                 run.duration_secs = duration_secs;
-                run.last_written_at = Local::now().fixed_offset();
+                run.last_written_at = local_now();
                 return true;
             }
         }
@@ -422,7 +423,7 @@ impl<'store> ExclusiveLockedRunStore<'store> {
         // does mean that there may be spurious entries in the list of runs,
         // which will be dealt with during pruning.)
 
-        let now = Local::now().fixed_offset();
+        let now = local_now();
         let run = RecordedRunInfo {
             run_id,
             store_format_version: store_format_version_for_new_run(),

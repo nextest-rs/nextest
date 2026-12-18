@@ -27,10 +27,9 @@ use crate::{
         JobControlEvent, ShutdownEvent, ShutdownSignalEvent, SignalEvent, SignalHandler,
         SignalInfoEvent,
     },
-    time::StopwatchStart,
+    time::{StopwatchStart, local_now},
     usdt::fire_usdt,
 };
-use chrono::Local;
 use debug_ignore::DebugIgnore;
 use futures::future::{Fuse, FusedFuture};
 use iddqd::{IdOrdItem, IdOrdMap, id_upcast};
@@ -463,9 +462,9 @@ where
         let event = TestEvent {
             // We'd previously add up snapshot.start_time + snapshot.active +
             // paused, but that isn't resilient to clock changes. Instead, use
-            // `Local::now()` time (which isn't necessarily monotonic) along
+            // `local_now()` time (which isn't necessarily monotonic) along
             // with snapshot.active (which is almost always monotonic).
-            timestamp: Local::now().fixed_offset(),
+            timestamp: local_now(),
             elapsed: snapshot.active,
             kind,
         };
@@ -1184,7 +1183,7 @@ where
         let tests_not_seen = rerun_cx.into_tests_not_seen();
 
         self.basic_callback(TestEventKind::RunFinished {
-            start_time: stopwatch_end.start_time.fixed_offset(),
+            start_time: stopwatch_end.start_time,
             run_id: self.run_id,
             elapsed: stopwatch_end.active,
             run_stats: stress_stats.map_or_else(

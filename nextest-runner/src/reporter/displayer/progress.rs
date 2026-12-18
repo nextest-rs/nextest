@@ -769,9 +769,9 @@ mod tests {
         output_spec::LiveSpec,
         reporter::{TestOutputDisplay, test_helpers::global_slot_assignment},
         test_output::{ChildExecutionOutput, ChildOutput, ChildSplitOutput},
+        time::local_now,
     };
     use bytes::Bytes;
-    use chrono::Local;
 
     #[test]
     fn terminal_progress_value_escape_codes() {
@@ -779,7 +779,7 @@ mod tests {
         let test_name = TestCaseName::new("test_name");
 
         let normal = TestEvent {
-            timestamp: Local::now().fixed_offset(),
+            timestamp: local_now(),
             elapsed: Duration::ZERO,
             kind: TestEventKind::TestStarted {
                 stress_index: None,
@@ -803,7 +803,7 @@ mod tests {
         );
 
         let failing = TestEvent {
-            timestamp: Local::now().fixed_offset(),
+            timestamp: local_now(),
             elapsed: Duration::ZERO,
             kind: TestEventKind::TestStarted {
                 stress_index: None,
@@ -828,7 +828,7 @@ mod tests {
         );
 
         let cancelling = TestEvent {
-            timestamp: Local::now().fixed_offset(),
+            timestamp: local_now(),
             elapsed: Duration::ZERO,
             kind: TestEventKind::RunBeginCancel {
                 setup_scripts_running: 0,
@@ -847,7 +847,7 @@ mod tests {
         );
 
         let paused = TestEvent {
-            timestamp: Local::now().fixed_offset(),
+            timestamp: local_now(),
             elapsed: Duration::ZERO,
             kind: TestEventKind::RunPaused {
                 setup_scripts_running: 0,
@@ -1144,7 +1144,7 @@ mod tests {
             ..RunStats::default()
         };
         let started_event = TestEvent {
-            timestamp: Local::now().fixed_offset(),
+            timestamp: local_now(),
             elapsed: Duration::ZERO,
             kind: TestEventKind::TestStarted {
                 stress_index: None,
@@ -1180,7 +1180,7 @@ mod tests {
             ..RunStats::default()
         };
         let finished_event = TestEvent {
-            timestamp: Local::now().fixed_offset(),
+            timestamp: local_now(),
             elapsed: Duration::ZERO,
             kind: TestEventKind::TestFinished {
                 stress_index: None,
@@ -1201,7 +1201,7 @@ mod tests {
                         },
                         output: make_test_output(),
                         result: ExecutionResultDescription::Pass,
-                        start_time: Local::now().fixed_offset(),
+                        start_time: local_now(),
                         time_taken: Duration::from_secs(1),
                         is_slow: false,
                         delay_before_start: Duration::ZERO,
@@ -1241,7 +1241,7 @@ mod tests {
             ..RunStats::default()
         };
         let cancel_event = TestEvent {
-            timestamp: Local::now().fixed_offset(),
+            timestamp: local_now(),
             elapsed: Duration::ZERO,
             kind: TestEventKind::RunBeginCancel {
                 setup_scripts_running: 0,
@@ -1276,7 +1276,7 @@ mod tests {
             ..RunStats::default()
         };
         let kill_event = TestEvent {
-            timestamp: Local::now().fixed_offset(),
+            timestamp: local_now(),
             elapsed: Duration::ZERO,
             kind: TestEventKind::RunBeginKill {
                 setup_scripts_running: 0,
@@ -1304,7 +1304,7 @@ mod tests {
 
     fn attempt_failed_will_retry_event<'a>(test_instance: TestInstanceId<'a>) -> TestEvent<'a> {
         TestEvent {
-            timestamp: Local::now().fixed_offset(),
+            timestamp: local_now(),
             elapsed: Duration::ZERO,
             kind: TestEventKind::TestAttemptFailedWillRetry {
                 stress_index: None,
@@ -1319,7 +1319,7 @@ mod tests {
                         failure: FailureDescription::ExitCode { code: 1 },
                         leaked: false,
                     },
-                    start_time: Local::now().fixed_offset(),
+                    start_time: local_now(),
                     time_taken: Duration::from_secs(1),
                     is_slow: false,
                     delay_before_start: Duration::ZERO,
@@ -1335,7 +1335,7 @@ mod tests {
 
     fn run_begin_cancel_event<'a>(reason: CancelReason) -> TestEvent<'a> {
         TestEvent {
-            timestamp: Local::now().fixed_offset(),
+            timestamp: local_now(),
             elapsed: Duration::ZERO,
             kind: TestEventKind::RunBeginCancel {
                 setup_scripts_running: 0,
@@ -1351,7 +1351,7 @@ mod tests {
 
     fn started_event<'a>(test_instance: TestInstanceId<'a>) -> TestEvent<'a> {
         TestEvent {
-            timestamp: Local::now().fixed_offset(),
+            timestamp: local_now(),
             elapsed: Duration::ZERO,
             kind: TestEventKind::TestStarted {
                 stress_index: None,

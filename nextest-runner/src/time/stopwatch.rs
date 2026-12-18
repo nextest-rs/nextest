@@ -7,7 +7,8 @@
 //! (realtime clock) and an `Instant` (monotonic clock). Once the stopwatch transitions to the "end"
 //! state, we can report the elapsed time using the monotonic clock.
 
-use chrono::{DateTime, Local};
+use super::local_now;
+use chrono::{DateTime, FixedOffset};
 use std::time::{Duration, Instant};
 
 pub(crate) fn stopwatch() -> StopwatchStart {
@@ -17,7 +18,7 @@ pub(crate) fn stopwatch() -> StopwatchStart {
 /// The start state of a stopwatch.
 #[derive(Clone, Debug)]
 pub(crate) struct StopwatchStart {
-    start_time: DateTime<Local>,
+    start_time: DateTime<FixedOffset>,
     instant: Instant,
     paused_time: Duration,
     pause_state: StopwatchPauseState,
@@ -28,7 +29,7 @@ impl StopwatchStart {
         Self {
             // These two syscalls will happen imperceptibly close to each other, which is good
             // enough for our purposes.
-            start_time: Local::now(),
+            start_time: local_now(),
             instant: Instant::now(),
             paused_time: Duration::ZERO,
             pause_state: StopwatchPauseState::Running,
@@ -79,7 +80,7 @@ impl StopwatchStart {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StopwatchSnapshot {
     /// The time at which the stopwatch was started.
-    pub(crate) start_time: DateTime<Local>,
+    pub(crate) start_time: DateTime<FixedOffset>,
 
     /// The amount of time spent while the stopwatch was active.
     pub(crate) active: Duration,

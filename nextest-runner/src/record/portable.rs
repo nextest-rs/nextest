@@ -945,12 +945,14 @@ impl StoreReader for PortableStoreReader<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::record::{
-        format::{PORTABLE_RECORDING_FORMAT_VERSION, STORE_FORMAT_VERSION},
-        store::{CompletedRunStats, RecordedRunStatus, RecordedSizes},
+    use crate::{
+        record::{
+            format::{PORTABLE_RECORDING_FORMAT_VERSION, STORE_FORMAT_VERSION},
+            store::{CompletedRunStats, RecordedRunStatus, RecordedSizes},
+        },
+        time::local_now,
     };
     use camino_tempfile::{NamedUtf8TempFile, Utf8TempDir};
-    use chrono::Local;
     use eazip::write::FileOptions;
     use quick_junit::ReportUuid;
     use semver::Version;
@@ -981,7 +983,7 @@ mod tests {
     }
 
     fn create_test_run_info(run_id: ReportUuid) -> RecordedRunInfo {
-        let now = Local::now().fixed_offset();
+        let now = local_now();
         RecordedRunInfo {
             run_id,
             store_format_version: STORE_FORMAT_VERSION,
