@@ -32,6 +32,8 @@ getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3.4", default
 hashbrown = { version = "0.17.1" }
 idna_adapter = { version = "1.0.0", default-features = false, features = ["compiled_data"] }
 indexmap = { version = "2.14.2", features = ["serde"] }
+jiff = { version = "1.1.1" }
+jiff-core = { version = "1.1.1", default-features = false, features = ["std", "tz-fat"] }
 log = { version = "0.4.29", default-features = false, features = ["std"] }
 memchr = { version = "2.7.6" }
 miette = { version = "7.6.0", features = ["fancy"] }
@@ -42,8 +44,9 @@ petgraph = { version = "0.8.3" }
 phf_shared = { version = "0.11.3" }
 proptest = { version = "1.11.0" }
 regex-automata = { version = "0.4.19", default-features = false, features = ["dfa", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
-serde = { version = "1.0.229", features = ["alloc", "derive", "rc"] }
-serde_core = { version = "1.0.229", features = ["alloc", "rc"] }
+rfc3339-jiff = { version = "0.2.0", features = ["proptest1", "serde"] }
+serde = { version = "1.0.230", features = ["alloc", "derive", "rc"] }
+serde_core = { version = "1.0.230", features = ["alloc", "rc"] }
 serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "unbounded_depth"] }
 smallvec = { version = "1.16.6", default-features = false, features = ["const_generics"] }
 target-spec = { version = "3.8.0", default-features = false, features = ["custom", "summaries"] }
@@ -61,7 +64,7 @@ once_cell = { version = "1.21.4" }
 phf_shared = { version = "0.11.3" }
 proc-macro2 = { version = "1.0.107" }
 quote = { version = "1.0.47" }
-serde_core = { version = "1.0.229", features = ["alloc", "rc"] }
+serde_core = { version = "1.0.230", features = ["alloc", "rc"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3.0.10", features = ["extra-traits", "full"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2.0.117", features = ["extra-traits", "full", "visit", "visit-mut"] }
 ucd-trie = { version = "0.1.7" }
@@ -93,7 +96,7 @@ bitflags = { version = "2.13.2", default-features = false, features = ["std"] }
 dof = { version = "0.4.0", default-features = false, features = ["des"] }
 libc = { version = "0.2.191", features = ["extra_traits"] }
 log = { version = "0.4.29", default-features = false, features = ["std"] }
-serde = { version = "1.0.229", features = ["alloc", "derive", "rc"] }
+serde = { version = "1.0.230", features = ["alloc", "derive", "rc"] }
 serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "unbounded_depth"] }
 usdt-impl = { version = "0.6.0", default-features = false, features = ["des"] }
 zerocopy = { version = "0.8.27", default-features = false, features = ["derive", "simd"] }
@@ -145,7 +148,7 @@ bitflags = { version = "2.13.2", default-features = false, features = ["std"] }
 dof = { version = "0.4.0", default-features = false, features = ["des"] }
 libc = { version = "0.2.191", features = ["extra_traits"] }
 log = { version = "0.4.29", default-features = false, features = ["std"] }
-serde = { version = "1.0.229", features = ["alloc", "derive", "rc"] }
+serde = { version = "1.0.230", features = ["alloc", "derive", "rc"] }
 serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "unbounded_depth"] }
 usdt-impl = { version = "0.6.0", default-features = false, features = ["des"] }
 zerocopy = { version = "0.8.27", default-features = false, features = ["derive", "simd"] }
@@ -197,7 +200,7 @@ bitflags = { version = "2.13.2", default-features = false, features = ["std"] }
 dof = { version = "0.4.0", default-features = false, features = ["des"] }
 libc = { version = "0.2.191", features = ["extra_traits"] }
 log = { version = "0.4.29", default-features = false, features = ["std"] }
-serde = { version = "1.0.229", features = ["alloc", "derive", "rc"] }
+serde = { version = "1.0.230", features = ["alloc", "derive", "rc"] }
 serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "unbounded_depth"] }
 usdt-impl = { version = "0.6.0", default-features = false, features = ["des"] }
 zerocopy = { version = "0.8.27", default-features = false, features = ["derive", "simd"] }
@@ -229,7 +232,7 @@ bitflags = { version = "2.13.2", default-features = false, features = ["std"] }
 dof = { version = "0.4.0", default-features = false, features = ["des"] }
 libc = { version = "0.2.191", features = ["extra_traits"] }
 log = { version = "0.4.29", default-features = false, features = ["std"] }
-serde = { version = "1.0.229", features = ["alloc", "derive", "rc"] }
+serde = { version = "1.0.230", features = ["alloc", "derive", "rc"] }
 serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "unbounded_depth"] }
 usdt-impl = { version = "0.6.0", default-features = false, features = ["des"] }
 zerocopy = { version = "0.8.27", default-features = false, features = ["derive", "simd"] }
@@ -261,7 +264,7 @@ bitflags = { version = "2.13.2", default-features = false, features = ["std"] }
 dof = { version = "0.4.0", default-features = false, features = ["des"] }
 libc = { version = "0.2.191", features = ["extra_traits"] }
 log = { version = "0.4.29", default-features = false, features = ["std"] }
-serde = { version = "1.0.229", features = ["alloc", "derive", "rc"] }
+serde = { version = "1.0.230", features = ["alloc", "derive", "rc"] }
 serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "unbounded_depth"] }
 usdt-impl = { version = "0.6.0", default-features = false, features = ["des"] }
 zerocopy = { version = "0.8.27", default-features = false, features = ["derive", "simd"] }
@@ -291,7 +294,7 @@ zerocopy = { version = "0.8.27", default-features = false, features = ["derive",
 bitflags = { version = "2.13.2", default-features = false, features = ["std"] }
 libc = { version = "0.2.191", features = ["extra_traits"] }
 log = { version = "0.4.29", default-features = false, features = ["std"] }
-serde = { version = "1.0.229", features = ["alloc", "derive", "rc"] }
+serde = { version = "1.0.230", features = ["alloc", "derive", "rc"] }
 serde_json = { version = "1.0.154", features = ["alloc", "float_roundtrip", "unbounded_depth"] }
 usdt-impl = { version = "0.6.0", default-features = false, features = ["des"] }
 zerocopy = { version = "0.8.27", default-features = false, features = ["derive", "simd"] }

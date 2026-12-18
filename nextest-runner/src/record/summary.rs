@@ -34,9 +34,9 @@ use crate::{
     run_mode::NextestRunMode,
     runner::StressCondition,
 };
-use chrono::{DateTime, FixedOffset};
 use nextest_metadata::MismatchReason;
 use quick_junit::ReportUuid;
+use rfc3339_jiff::Rfc3339Timestamp;
 use serde::{Deserialize, Serialize};
 use std::{fmt, num::NonZero, time::Duration};
 
@@ -88,11 +88,7 @@ impl RecordOpts {
 )]
 pub struct TestEventSummary<S: OutputSpec> {
     /// The timestamp of the event.
-    #[cfg_attr(
-        test,
-        strategy(crate::reporter::test_helpers::arb_datetime_fixed_offset())
-    )]
-    pub timestamp: DateTime<FixedOffset>,
+    pub timestamp: Rfc3339Timestamp,
 
     /// The time elapsed since the start of the test run.
     #[cfg_attr(test, strategy(crate::reporter::test_helpers::arb_duration()))]
@@ -326,11 +322,7 @@ pub enum CoreEventKind {
         /// The run ID.
         run_id: ReportUuid,
         /// The start time.
-        #[cfg_attr(
-            test,
-            strategy(crate::reporter::test_helpers::arb_datetime_fixed_offset())
-        )]
-        start_time: DateTime<FixedOffset>,
+        start_time: Rfc3339Timestamp,
         /// The total elapsed time.
         #[cfg_attr(test, strategy(crate::reporter::test_helpers::arb_duration()))]
         elapsed: Duration,

@@ -17,7 +17,7 @@ use crate::{
     user_config::elements::RecordConfig,
 };
 use bytesize::ByteSize;
-use chrono::{DateTime, TimeDelta, Utc};
+use jiff::Timestamp;
 use quick_junit::ReportUuid;
 use std::{collections::HashSet, time::Duration};
 
@@ -54,15 +54,15 @@ impl RecordRetentionPolicy {
     /// returned IDs is not specified.
     ///
     /// The `now` parameter is used to calculate run ages. Typically this should
-    /// be `Utc::now()`.
+    /// be `Timestamp::now()`.
     pub(crate) fn compute_runs_to_delete(
         &self,
         runs: &[RecordedRunInfo],
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Vec<ReportUuid> {
         // Sort by last_written_at (most recently used first) for LRU eviction.
         let mut sorted_runs: Vec<_> = runs.iter().collect();
-        sorted_runs.sort_by_key(|run| std::cmp::Reverse(run.last_written_at));
+        sorted_runs.sort_by_key(|run| std::cmp::Reverse(run.last_written_at.timestamp()));
 
         let mut to_delete = Vec::new();
         let mut kept_count = 0usize;
@@ -84,13 +84,14 @@ impl RecordRetentionPolicy {
             }
 
             if let Some(max_age) = self.max_age {
-                // Use signed_duration_since and saturate negative values to zero. A
+                // Use duration_since and saturate negative values to zero. A
                 // negative age can occur if the system clock moved backward between
                 // recording and pruning; treat such runs as "just used".
-                let time_since_last_use = now
-                    .signed_duration_since(run.last_written_at)
-                    .max(TimeDelta::zero());
-                if time_since_last_use > TimeDelta::from_std(max_age).unwrap_or(TimeDelta::MAX) {
+                let time_since_last_use: Duration = now
+                    .duration_since(run.last_written_at.timestamp())
+                    .try_into()
+                    .unwrap_or(Duration::ZERO);
+                if time_since_last_use > max_age {
                     should_delete = true;
                 }
             }
@@ -210,12 +211,12 @@ impl PrunePlan {
     ///
     /// The runs are sorted by start time (oldest first).
     pub(crate) fn new(mut runs: Vec<RecordedRunInfo>) -> Self {
-        runs.sort_by_key(|run| run.started_at);
+        runs.sort_by_key(|run| run.started_at.timestamp());
         Self { runs }
     }
 
     pub(super) fn compute(runs: &[RecordedRunInfo], policy: &RecordRetentionPolicy) -> Self {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let to_delete: HashSet<_> = policy
             .compute_runs_to_delete(runs, now)
             .into_iter()
@@ -406,13 +407,14 @@ mod tests {
         CompletedRunStats, ComponentSizes, RecordedRunStatus, RecordedSizes,
         format::STORE_FORMAT_VERSION,
     };
-    use chrono::{FixedOffset, TimeZone};
+    use jiff::{SignedDuration, tz::Offset};
+    use rfc3339_jiff::Rfc3339Timestamp;
     use semver::Version;
     use std::collections::BTreeMap;
 
     fn make_run(
         run_id: ReportUuid,
-        started_at: DateTime<FixedOffset>,
+        started_at: Rfc3339Timestamp,
         total_compressed_size: u64,
         status: RecordedRunStatus,
     ) -> RecordedRunInfo {
@@ -457,20 +459,23 @@ mod tests {
 
     // Test time helpers. The base time is arbitrary; what matters is the
     // relative offsets between run start times and "now".
-    const BASE_YEAR: i32 = 2024;
+
+    fn base_time() -> Timestamp {
+        "2024-01-01T00:00:00Z".parse().expect("valid timestamp")
+    }
 
     /// Creates a run start time at base + offset seconds.
-    fn run_start_time(secs_offset: i64) -> DateTime<FixedOffset> {
-        FixedOffset::east_opt(0)
-            .unwrap()
-            .with_ymd_and_hms(BASE_YEAR, 1, 1, 0, 0, 0)
-            .unwrap()
-            + chrono::Duration::seconds(secs_offset)
+    fn run_start_time(secs_offset: i64) -> Rfc3339Timestamp {
+        Rfc3339Timestamp::new(
+            base_time() + SignedDuration::from_secs(secs_offset),
+            Offset::UTC,
+        )
+        .expect("run start time is in range")
     }
 
     /// Returns the simulated "current time" for tests: 60 days after the base.
-    fn now_time() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(BASE_YEAR, 1, 1, 0, 0, 0).unwrap() + chrono::Duration::days(60)
+    fn now_time() -> Timestamp {
+        base_time() + SignedDuration::from_hours(60 * 24)
     }
 
     #[test]

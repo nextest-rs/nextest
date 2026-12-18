@@ -25,9 +25,9 @@ use crate::{
 };
 use bytesize::ByteSize;
 use camino::{Utf8Path, Utf8PathBuf};
-use chrono::{DateTime, FixedOffset};
 use owo_colors::OwoColorize;
 use quick_junit::ReportUuid;
+use rfc3339_jiff::Rfc3339Timestamp;
 use semver::Version;
 use std::{collections::BTreeMap, fmt};
 
@@ -41,7 +41,7 @@ pub struct RecordSessionConfig<'a> {
     /// The version of nextest creating this recording.
     pub nextest_version: Version,
     /// When the run started.
-    pub started_at: DateTime<FixedOffset>,
+    pub started_at: Rfc3339Timestamp,
     /// The command-line arguments used to invoke nextest.
     pub cli_args: Vec<String>,
     /// The build scope for this run.

@@ -11,30 +11,12 @@ use crate::{
     },
     reporter::events::TestSlotAssignment,
 };
-use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use proptest::prelude::*;
 use smol_str::SmolStr;
 
 /// Strategy for generating arbitrary `Duration` values.
 pub fn arb_duration() -> impl Strategy<Value = std::time::Duration> {
     any::<u64>().prop_map(std::time::Duration::from_millis)
-}
-
-/// Strategy for generating arbitrary `DateTime<FixedOffset>` values.
-pub fn arb_datetime_fixed_offset() -> impl Strategy<Value = DateTime<FixedOffset>> {
-    // Generate a timestamp in a reasonable range (year 2000-2100).
-    // Offset must be in minutes (not seconds) to survive JSON round-tripping,
-    // since RFC 3339 serialization truncates sub-minute offset precision.
-    (946684800i64..4102444800i64, -720i32..720i32).prop_map(|(secs, offset_minutes)| {
-        let offset_secs = offset_minutes * 60;
-        let offset =
-            FixedOffset::east_opt(offset_secs).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
-        let utc = Utc
-            .timestamp_opt(secs, 0)
-            .single()
-            .expect("valid timestamp");
-        utc.with_timezone(&offset)
-    })
 }
 
 /// Strategy for generating arbitrary `SmolStr` values.

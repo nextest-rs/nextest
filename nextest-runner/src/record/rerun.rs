@@ -530,7 +530,6 @@ mod tests {
             },
         },
     };
-    use chrono::Utc;
     use proptest::prelude::*;
     use std::{
         collections::{BTreeMap, btree_map},
@@ -1517,7 +1516,7 @@ mod tests {
                 errors: None,
             },
             result,
-            start_time: Utc::now().into(),
+            start_time: "2024-12-19T22:22:33Z".parse().expect("valid timestamp"),
             time_taken: Duration::from_millis(100),
             is_slow: false,
             delay_before_start: Duration::ZERO,
@@ -1568,7 +1567,7 @@ mod tests {
                 errors: None,
             },
             result: fail_result,
-            start_time: Utc::now().into(),
+            start_time: "2024-12-19T22:22:33Z".parse().expect("valid timestamp"),
             time_taken: Duration::from_millis(100),
             is_slow: false,
             delay_before_start: Duration::ZERO,
@@ -1590,7 +1589,7 @@ mod tests {
                 errors: None,
             },
             result: pass_result,
-            start_time: Utc::now().into(),
+            start_time: "2024-12-19T22:22:33Z".parse().expect("valid timestamp"),
             time_taken: Duration::from_millis(100),
             is_slow: false,
             delay_before_start: Duration::ZERO,

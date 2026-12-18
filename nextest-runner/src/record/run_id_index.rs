@@ -350,16 +350,12 @@ pub enum PrefixResolutionError {
 mod tests {
     use super::*;
     use crate::record::{RecordedRunStatus, RecordedSizes, format::STORE_FORMAT_VERSION};
-    use chrono::TimeZone;
     use semver::Version;
     use std::collections::BTreeMap;
 
     /// Creates a test run with the given run ID.
     fn make_run(run_id: ReportUuid) -> RecordedRunInfo {
-        let started_at = chrono::FixedOffset::east_opt(0)
-            .unwrap()
-            .with_ymd_and_hms(2024, 1, 1, 0, 0, 0)
-            .unwrap();
+        let started_at = "2024-01-01T00:00:00Z".parse().expect("valid timestamp");
         RecordedRunInfo {
             run_id,
             store_format_version: STORE_FORMAT_VERSION,

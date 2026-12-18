@@ -23,9 +23,9 @@ use crate::{
     runner::{StressCondition, StressCount},
     test_output::{ChildExecutionOutput, ChildOutput, ChildSingleOutput},
 };
-use chrono::{DateTime, FixedOffset};
 use nextest_metadata::MismatchReason;
 use quick_junit::ReportUuid;
+use rfc3339_jiff::Rfc3339Timestamp;
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 use std::{
@@ -54,7 +54,7 @@ pub enum ReporterEvent<'a> {
 #[derive(Clone, Debug)]
 pub struct TestEvent<'a> {
     /// The time at which the event was generated, including the offset from UTC.
-    pub timestamp: DateTime<FixedOffset>,
+    pub timestamp: Rfc3339Timestamp,
 
     /// The amount of time elapsed since the start of the test run.
     pub elapsed: Duration,
@@ -430,7 +430,7 @@ pub enum TestEventKind<'a> {
         run_id: ReportUuid,
 
         /// The time at which the run was started.
-        start_time: DateTime<FixedOffset>,
+        start_time: Rfc3339Timestamp,
 
         /// The amount of time it took for the tests to run.
         elapsed: Duration,
@@ -1442,11 +1442,7 @@ pub struct ExecuteStatus<S: OutputSpec> {
     /// The execution result for this test: pass, fail or execution error.
     pub result: ExecutionResultDescription,
     /// The time at which the test started.
-    #[cfg_attr(
-        test,
-        strategy(crate::reporter::test_helpers::arb_datetime_fixed_offset())
-    )]
-    pub start_time: DateTime<FixedOffset>,
+    pub start_time: Rfc3339Timestamp,
     /// The time it took for the test to run.
     #[cfg_attr(test, strategy(crate::reporter::test_helpers::arb_duration()))]
     pub time_taken: Duration,
@@ -1497,11 +1493,7 @@ pub struct SetupScriptExecuteStatus<S: OutputSpec> {
     pub result: ExecutionResultDescription,
 
     /// The time at which the script started.
-    #[cfg_attr(
-        test,
-        strategy(crate::reporter::test_helpers::arb_datetime_fixed_offset())
-    )]
-    pub start_time: DateTime<FixedOffset>,
+    pub start_time: Rfc3339Timestamp,
 
     /// The time it took for the script to run.
     #[cfg_attr(test, strategy(crate::reporter::test_helpers::arb_duration()))]
@@ -3019,7 +3011,7 @@ mod tests {
                 errors: None,
             },
             result,
-            start_time: chrono::Utc::now().into(),
+            start_time: "2024-12-19T22:22:33Z".parse().expect("valid timestamp"),
             time_taken: Duration::from_millis(100),
             is_slow,
             delay_before_start: Duration::ZERO,

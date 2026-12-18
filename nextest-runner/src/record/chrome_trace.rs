@@ -25,10 +25,10 @@ use crate::{
         RunStats, StressProgress, TestSlotAssignment,
     },
 };
-use chrono::{DateTime, FixedOffset};
 use debug_ignore::DebugIgnore;
 use nextest_metadata::{RustBinaryId, TestCaseName};
 use quick_junit::ReportUuid;
+use rfc3339_jiff::Rfc3339Timestamp;
 use semver::Version;
 use serde::Serialize;
 use std::{
@@ -256,7 +256,7 @@ impl ChromeTraceConverter {
     fn process_core_event(
         &mut self,
         event: CoreEventKind,
-        timestamp: DateTime<FixedOffset>,
+        timestamp: Rfc3339Timestamp,
     ) -> Result<(), ChromeTraceError> {
         match event {
             CoreEventKind::RunStarted {
@@ -289,7 +289,7 @@ impl ChromeTraceConverter {
                     RUN_LIFECYCLE_TID,
                     "test run",
                     Category::Run,
-                    datetime_to_microseconds(timestamp),
+                    timestamp_to_microseconds(timestamp),
                     Some(begin_args),
                 );
                 self.run_bar_state = RunBarState::Open;
@@ -306,7 +306,7 @@ impl ChromeTraceConverter {
                 outstanding_not_seen,
             } => {
                 // Close the run lifecycle bar.
-                let ts_us = datetime_to_microseconds(timestamp);
+                let ts_us = timestamp_to_microseconds(timestamp);
                 match self.run_bar_state {
                     RunBarState::Open => {
                         // Normal case: close the open B event.
@@ -362,7 +362,7 @@ impl ChromeTraceConverter {
             } => {
                 self.running_test_count = running;
                 self.running_script_count = setup_scripts_running;
-                let ts_us = datetime_to_microseconds(timestamp);
+                let ts_us = timestamp_to_microseconds(timestamp);
                 self.emit_counter_event(ts_us);
 
                 self.emit_run_instant_event(
@@ -379,7 +379,7 @@ impl ChromeTraceConverter {
             } => {
                 self.running_test_count = running;
                 self.running_script_count = setup_scripts_running;
-                let ts_us = datetime_to_microseconds(timestamp);
+                let ts_us = timestamp_to_microseconds(timestamp);
                 self.emit_counter_event(ts_us);
 
                 // Close all open spans so the pause appears as a gap.
@@ -399,7 +399,7 @@ impl ChromeTraceConverter {
             } => {
                 self.running_test_count = running;
                 self.running_script_count = setup_scripts_running;
-                let ts_us = datetime_to_microseconds(timestamp);
+                let ts_us = timestamp_to_microseconds(timestamp);
                 self.emit_counter_event(ts_us);
 
                 self.emit_run_instant_event(
@@ -423,7 +423,7 @@ impl ChromeTraceConverter {
             } => {
                 let pid = self.pid_for_test(&test_instance.binary_id);
                 let tid = slot_assignment.global_slot + TID_OFFSET;
-                let ts_us = datetime_to_microseconds(timestamp);
+                let ts_us = timestamp_to_microseconds(timestamp);
 
                 let process_name = self
                     .group_by
@@ -464,7 +464,7 @@ impl ChromeTraceConverter {
             } => {
                 let pid = self.pid_for_test(&test_instance.binary_id);
                 let tid = slot_assignment.global_slot + TID_OFFSET;
-                let ts_us = datetime_to_microseconds(timestamp);
+                let ts_us = timestamp_to_microseconds(timestamp);
 
                 // Ensure metadata is emitted for this pid/tid in case the
                 // event stream starts mid-run (e.g., a truncated log that
@@ -516,7 +516,7 @@ impl ChromeTraceConverter {
             } => {
                 let tid = index as u64 + TID_OFFSET;
                 let name = script_id.to_string();
-                let ts_us = datetime_to_microseconds(timestamp);
+                let ts_us = timestamp_to_microseconds(timestamp);
 
                 self.ensure_metadata_events(
                     SETUP_SCRIPT_PID,
@@ -548,7 +548,7 @@ impl ChromeTraceConverter {
             } => {
                 let pid = self.pid_for_test(&test_instance.binary_id);
                 let tid = self.tid_for_test(&test_instance)?;
-                let ts_us = datetime_to_microseconds(timestamp);
+                let ts_us = timestamp_to_microseconds(timestamp);
 
                 self.trace_events.push(ChromeTraceEvent {
                     name: "slow".to_string(),
@@ -571,7 +571,7 @@ impl ChromeTraceConverter {
                 });
             }
             CoreEventKind::StressSubRunStarted { progress } => {
-                let ts_us = datetime_to_microseconds(timestamp);
+                let ts_us = timestamp_to_microseconds(timestamp);
 
                 self.ensure_metadata_events(
                     RUN_LIFECYCLE_PID,
@@ -601,7 +601,7 @@ impl ChromeTraceConverter {
                     return Err(ChromeTraceError::MissingStressSubRunStart);
                 }
 
-                let ts_us = datetime_to_microseconds(timestamp);
+                let ts_us = timestamp_to_microseconds(timestamp);
 
                 self.emit_end(
                     RUN_LIFECYCLE_PID,
@@ -634,7 +634,7 @@ impl ChromeTraceConverter {
                     .ok_or_else(|| ChromeTraceError::MissingScriptStart {
                         script_id: script_id.clone(),
                     })?;
-                let ts_us = datetime_to_microseconds(timestamp);
+                let ts_us = timestamp_to_microseconds(timestamp);
 
                 self.trace_events.push(ChromeTraceEvent {
                     name: "slow".to_string(),
@@ -663,14 +663,14 @@ impl ChromeTraceConverter {
     fn process_output_event(
         &mut self,
         event: OutputEventKind<RecordingSpec>,
-        timestamp: DateTime<FixedOffset>,
+        timestamp: Rfc3339Timestamp,
     ) -> Result<(), ChromeTraceError> {
         // Use the outer event timestamp for E events rather than computing
         // from ExecuteStatus.start_time + time_taken. The computed end time
         // doesn't account for pause duration (the process timer stops during
         // SIGTSTP), so it can land inside or before a pause gap, producing
         // broken B/E sequences.
-        let end_us = datetime_to_microseconds(timestamp);
+        let end_us = timestamp_to_microseconds(timestamp);
 
         match event {
             OutputEventKind::TestAttemptFailedWillRetry {
@@ -1056,7 +1056,7 @@ impl ChromeTraceConverter {
     /// alongside the run bar in Perfetto.
     fn emit_run_instant_event(
         &mut self,
-        timestamp: DateTime<FixedOffset>,
+        timestamp: Rfc3339Timestamp,
         name: &str,
         cancel_reason: Option<CancelReason>,
         running: usize,
@@ -1064,7 +1064,7 @@ impl ChromeTraceConverter {
     ) {
         let pid = RUN_LIFECYCLE_PID;
         let tid = RUN_LIFECYCLE_TID;
-        let ts_us = datetime_to_microseconds(timestamp);
+        let ts_us = timestamp_to_microseconds(timestamp);
 
         // Ensure the run lifecycle process metadata is emitted. Uses the
         // stored profile name if RunStarted was seen, otherwise a generic
@@ -1683,12 +1683,10 @@ struct ChromeTraceOtherData {
     stress_condition: Option<StressConditionSummary>,
 }
 
-/// Converts a `DateTime<FixedOffset>` to microseconds since the Unix epoch.
-fn datetime_to_microseconds(dt: DateTime<FixedOffset>) -> f64 {
-    // Use timestamp_micros() which is infallible for all valid DateTime values,
-    // unlike timestamp_nanos_opt() which overflows outside ~1677-2262.
+/// Converts a timestamp to microseconds since the Unix epoch.
+fn timestamp_to_microseconds(timestamp: Rfc3339Timestamp) -> f64 {
     // The i64 → f64 cast is exact for timestamps through ~year 2255 (2^53 µs).
-    dt.timestamp_micros() as f64
+    timestamp.timestamp().as_microsecond() as f64
 }
 
 /// Converts a `Duration` to fractional milliseconds.
@@ -1729,7 +1727,7 @@ mod tests {
         },
         runner::StressCount,
     };
-    use chrono::{FixedOffset, TimeZone};
+    use jiff::{Timestamp, tz::Offset};
     use nextest_metadata::{RustBinaryId, TestCaseName};
     use std::{
         collections::{BTreeSet, HashMap},
@@ -1776,11 +1774,9 @@ mod tests {
 
     /// Creates a fixed timestamp at the given number of seconds after the
     /// epoch.
-    fn ts(secs: i64) -> DateTime<FixedOffset> {
-        FixedOffset::east_opt(0)
-            .unwrap()
-            .timestamp_opt(secs, 0)
-            .unwrap()
+    fn ts(secs: i64) -> Rfc3339Timestamp {
+        let timestamp = Timestamp::from_second(secs).expect("timestamp is in range");
+        Rfc3339Timestamp::new(timestamp, Offset::UTC).expect("timestamp is in range")
     }
 
     fn test_id(binary: &str, test: &str) -> OwnedTestInstanceId {
@@ -1799,7 +1795,7 @@ mod tests {
     }
 
     fn core_event(
-        timestamp: DateTime<FixedOffset>,
+        timestamp: Rfc3339Timestamp,
         kind: CoreEventKind,
     ) -> TestEventSummary<RecordingSpec> {
         TestEventSummary {
@@ -1810,7 +1806,7 @@ mod tests {
     }
 
     fn output_event(
-        timestamp: DateTime<FixedOffset>,
+        timestamp: Rfc3339Timestamp,
         kind: OutputEventKind<RecordingSpec>,
     ) -> TestEventSummary<RecordingSpec> {
         TestEventSummary {
@@ -1832,7 +1828,7 @@ mod tests {
     }
 
     fn passing_status(
-        start_time: DateTime<FixedOffset>,
+        start_time: Rfc3339Timestamp,
         time_taken: Duration,
         attempt: u32,
         total_attempts: u32,
@@ -1854,7 +1850,7 @@ mod tests {
     }
 
     fn failing_status(
-        start_time: DateTime<FixedOffset>,
+        start_time: Rfc3339Timestamp,
         time_taken: Duration,
         attempt: u32,
         total_attempts: u32,
@@ -1900,7 +1896,7 @@ mod tests {
         (parsed, trace_events)
     }
 
-    fn run_started(timestamp: DateTime<FixedOffset>) -> TestEventSummary<RecordingSpec> {
+    fn run_started(timestamp: Rfc3339Timestamp) -> TestEventSummary<RecordingSpec> {
         core_event(
             timestamp,
             CoreEventKind::RunStarted {
@@ -1913,8 +1909,8 @@ mod tests {
     }
 
     fn run_finished(
-        timestamp: DateTime<FixedOffset>,
-        start_time: DateTime<FixedOffset>,
+        timestamp: Rfc3339Timestamp,
+        start_time: Rfc3339Timestamp,
         elapsed: Duration,
     ) -> TestEventSummary<RecordingSpec> {
         core_event(
@@ -1930,7 +1926,7 @@ mod tests {
     }
 
     fn test_started(
-        timestamp: DateTime<FixedOffset>,
+        timestamp: Rfc3339Timestamp,
         binary: &str,
         test: &str,
         global_slot: u64,
@@ -1950,10 +1946,10 @@ mod tests {
     }
 
     fn test_finished_pass(
-        timestamp: DateTime<FixedOffset>,
+        timestamp: Rfc3339Timestamp,
         binary: &str,
         test: &str,
-        start_time: DateTime<FixedOffset>,
+        start_time: Rfc3339Timestamp,
         time_taken: Duration,
         running: usize,
     ) -> TestEventSummary<RecordingSpec> {

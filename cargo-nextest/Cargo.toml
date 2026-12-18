@@ -15,7 +15,6 @@ exclude.workspace = true
 [dependencies]
 camino.workspace = true
 cfg-if.workspace = true
-chrono.workspace = true
 clap = { workspace = true, features = ["derive", "env", "unicode", "wrap_help"] }
 color-eyre.workspace = true
 dialoguer = { workspace = true, optional = true }
@@ -25,6 +24,7 @@ guppy.workspace = true
 humantime.workspace = true
 idna_adapter.workspace = true
 itertools.workspace = true
+jiff.workspace = true
 locked-tripwire.workspace = true
 miette = { workspace = true, features = ["fancy"] }
 # Instead of using workspace dependencies which have floating versions, we pin exact versions here

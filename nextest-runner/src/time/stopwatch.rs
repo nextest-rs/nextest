@@ -8,7 +8,7 @@
 //! state, we can report the elapsed time using the monotonic clock.
 
 use super::local_now;
-use chrono::{DateTime, FixedOffset};
+use rfc3339_jiff::Rfc3339Timestamp;
 use std::time::{Duration, Instant};
 
 pub(crate) fn stopwatch() -> StopwatchStart {
@@ -18,7 +18,7 @@ pub(crate) fn stopwatch() -> StopwatchStart {
 /// The start state of a stopwatch.
 #[derive(Clone, Debug)]
 pub(crate) struct StopwatchStart {
-    start_time: DateTime<FixedOffset>,
+    start_time: Rfc3339Timestamp,
     instant: Instant,
     paused_time: Duration,
     pause_state: StopwatchPauseState,
@@ -80,7 +80,7 @@ impl StopwatchStart {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StopwatchSnapshot {
     /// The time at which the stopwatch was started.
-    pub(crate) start_time: DateTime<FixedOffset>,
+    pub(crate) start_time: Rfc3339Timestamp,
 
     /// The amount of time spent while the stopwatch was active.
     pub(crate) active: Duration,

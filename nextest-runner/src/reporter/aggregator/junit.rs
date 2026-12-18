@@ -573,8 +573,8 @@ mod tests {
         test_output::{ChildExecutionOutput, ChildOutput, ChildSplitOutput},
     };
     use bytes::Bytes;
-    use chrono::{DateTime, FixedOffset};
     use nextest_metadata::{MismatchReason, TestCaseName};
+    use rfc3339_jiff::Rfc3339Timestamp;
     use std::{io, sync::Arc};
 
     #[test]
@@ -863,7 +863,7 @@ mod tests {
     }
 
     fn skipped_test_event<'a>(
-        timestamp: DateTime<FixedOffset>,
+        timestamp: Rfc3339Timestamp,
         test_instance: TestInstanceId<'a>,
         junit_report_skipped: ReportSkipPolicy,
     ) -> Box<TestEvent<'a>> {
@@ -893,7 +893,7 @@ mod tests {
         let config = JunitConfig::new_for_test(path, "my-report", ReportSkipPolicy::Ignored);
         let mut junit = MetadataJunit::new(NextestRunMode::Test, config);
 
-        let timestamp = chrono::Utc::now().fixed_offset();
+        let timestamp = "2024-12-19T22:22:33Z".parse().expect("valid timestamp");
         junit
             .write_event(skipped_test_event(
                 timestamp,
@@ -945,7 +945,7 @@ mod tests {
         let config = JunitConfig::new_for_test(path, "my-report", ReportSkipPolicy::None);
         let mut junit = MetadataJunit::new(NextestRunMode::Test, config);
 
-        let timestamp = chrono::Utc::now().fixed_offset();
+        let timestamp = "2024-12-19T22:22:33Z".parse().expect("valid timestamp");
         junit
             .write_event(skipped_test_event(
                 timestamp,

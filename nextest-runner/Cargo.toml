@@ -28,7 +28,6 @@ camino-tempfile.workspace = true
 cargo_metadata.workspace = true
 config.workspace = true
 cfg-if.workspace = true
-chrono.workspace = true
 countio.workspace = true
 crossterm.workspace = true
 debug-ignore.workspace = true
@@ -48,6 +47,7 @@ indicatif.workspace = true
 indoc.workspace = true
 is_ci.workspace = true
 itertools.workspace = true
+jiff.workspace = true
 miette.workspace = true
 newtype-uuid = { workspace = true, features = ["serde"] }
 nextest-filtering.workspace = true
@@ -60,6 +60,7 @@ pulldown-cmark.workspace = true
 quick-junit.workspace = true
 rand.workspace = true
 regex.workspace = true
+rfc3339-jiff = { workspace = true, features = ["serde"] }
 sapling-streampager.workspace = true
 semver.workspace = true
 schemars = { workspace = true, optional = true }
@@ -186,6 +187,7 @@ nextest-metadata = { workspace = true, features = ["proptest1"] }
 pathdiff.workspace = true
 pretty_assertions.workspace = true
 proptest.workspace = true
+rfc3339-jiff = { workspace = true, features = ["proptest1"] }
 schemars.workspace = true
 test-strategy.workspace = true
 test-case.workspace = true
