@@ -323,7 +323,7 @@ impl<'store> ExclusiveLockedRunStore<'store> {
             });
         }
 
-        let now = Rfc3339Timestamp::now_utc();
+        let now = local_now();
         let to_delete: HashSet<_> = policy
             .compute_runs_to_delete(&self.runs, now.timestamp())
             .into_iter()
