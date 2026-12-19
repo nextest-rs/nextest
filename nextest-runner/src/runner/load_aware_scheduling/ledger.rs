@@ -124,6 +124,11 @@ impl CapacityState {
 struct RunEntry {
     /// Threads held by the run's running tests.
     held: u32,
+    /// Of `held`, the fewest threads of tests whose processes had not started
+    /// yet since the run's previous sync. Until its process runs, a test uses
+    /// no CPU.
+    #[serde(default)]
+    starting: u32,
     /// Threads held plus threads wanted by the run's waiting tests.
     wanted: u32,
     /// Threads needed by the next of the run's waiting tests, or zero if none
@@ -166,6 +171,8 @@ struct LedgerState {
 pub(super) struct SyncInput<'a> {
     pub(super) key: &'a str,
     pub(super) held: u32,
+    /// Of `held`, the threads of tests whose processes have not started yet.
+    pub(super) starting: u32,
     pub(super) wanted: u32,
     /// Threads needed by the next of the run's waiting tests, or zero if none
     /// waits.
@@ -565,6 +572,7 @@ impl LedgerState {
             input.key.to_owned(),
             RunEntry {
                 held: input.held,
+                starting: input.starting.min(input.held),
                 wanted: input.wanted.max(input.held),
                 next_weight: input.next_weight,
                 running: input.running,
@@ -651,13 +659,19 @@ impl LedgerState {
                 _ => run.held,
             };
             demand.held = demand.held.saturating_add(held);
+            demand.started = demand
+                .started
+                .saturating_add(held.saturating_sub(run.starting));
             demand.wanted = demand.wanted.saturating_add(run.wanted);
             // A run with tests running is held back by its share if its next
             // test does not fit. A run reports what it held under the share of
             // its previous sync, so after the capacity grew, its tests may
-            // wait only until its next sync: those do not count.
+            // wait only until its next sync: those do not count. Nor does a
+            // run whose admitted tests have not all started yet: those leave
+            // the share in use, but not the machine.
             demand.blocked |= run.held > 0
-                && run.wanted > run.held
+                && run.next_weight > 0
+                && run.starting == 0
                 && share.is_some_and(|share| run.held.saturating_add(run.next_weight) > share);
         }
         demand
@@ -804,6 +818,7 @@ mod tests {
         SyncInput {
             key,
             held,
+            starting: 0,
             wanted,
             next_weight: u32::from(wanted > held),
             running: held,
@@ -951,10 +966,45 @@ mod tests {
             out.demand,
             TotalDemand {
                 held: 2,
+                started: 2,
                 wanted: 14,
                 // The next test fits the share of 8.
                 blocked: false,
             }
+        );
+    }
+
+    #[test]
+    fn tests_whose_processes_have_not_started_do_not_fill_the_capacity() {
+        let mut state = LedgerState::default();
+        state.set_capacity(4, 10_000, None, None, 8);
+        // a holds its share of 4, 3 threads of it for tests whose processes
+        // have not started yet, and its next test does not fit.
+        let starting = SyncInput {
+            starting: 3,
+            ..input("a", 4, 14)
+        };
+        let out = state.sync(starting, 10_000, || Sample::Unsupported);
+        assert_eq!(
+            out.demand,
+            TotalDemand {
+                held: 4,
+                started: 1,
+                wanted: 14,
+                blocked: false,
+            },
+            "the share is in use, but not the machine"
+        );
+        let out = state.sync(input("a", 4, 14), 10_100, || Sample::Unsupported);
+        assert_eq!(
+            out.demand,
+            TotalDemand {
+                held: 4,
+                started: 4,
+                wanted: 14,
+                blocked: true,
+            },
+            "once the processes started, the share fills the capacity"
         );
     }
 
@@ -1008,6 +1058,7 @@ mod tests {
         state.set_capacity(4, 10_000, Some(counters(10_000, 1, 0.0)), None, 8);
         let b = RunEntry {
             held: 4,
+            starting: 0,
             wanted: 4,
             next_weight: 0,
             running: 4,
@@ -1216,6 +1267,7 @@ mod tests {
             for &(key, held, running) in runs {
                 let entry = RunEntry {
                     held,
+                    starting: 0,
                     wanted: 14,
                     next_weight: 1,
                     running,
@@ -1255,6 +1307,7 @@ mod tests {
             state.set_capacity(8, 10_000, Some(counters(10_000, 0, 1.0)), None, 8);
             let entry = RunEntry {
                 held: 4,
+                starting: 0,
                 wanted: 14,
                 next_weight,
                 running: 4,
@@ -1311,6 +1364,7 @@ mod tests {
             state.set_capacity(8, 10_000, Some(counters(10_000, 0, 0.0)), None, 8);
             let b = RunEntry {
                 held: 4,
+                starting: 0,
                 wanted: 14,
                 next_weight: 1,
                 running: 4,

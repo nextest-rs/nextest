@@ -40,6 +40,8 @@ The capacity is counted in test threads. A test takes as many as its [`threads-r
 * The capacity grows while CPUs are idle and the runs have tests waiting, and grows faster while their tests hardly wait for a CPU. It shrinks when the CPU is oversubscribed, that is, when the runs' tests wait for a CPU, or when the machine is short of memory.
 * The capacity is divided fairly between the runs: runs that want less than an equal share get what they want, and the rest is split evenly between the others.
 * Every run can always run at least one test. A test that needs more threads than its run's share runs once nothing else of its run is running.
+* A test takes its threads from its admission, but until its process runs, the machine's load can't show it, so it doesn't count toward growing the capacity until then.
+* On Windows, and on Unix platforms without atomic CLOEXEC other than macOS, where process creation is serialized, a run starts one test process at a time. Waiting for the other tests' processes to start counts toward neither a test's timeouts nor its duration.
 * Running tests are never stopped. A smaller capacity takes effect as tests finish.
 
 Tests that sleep or wait for I/O leave CPUs idle, so the capacity grows past the number of CPUs around them.

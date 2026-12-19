@@ -62,6 +62,7 @@ use std::{
 use tokio::{
     process::Child,
     sync::{
+        SemaphorePermit,
         mpsc::{UnboundedReceiver, UnboundedSender},
         oneshot,
     },
@@ -358,7 +359,13 @@ impl<'a> ExecutorContext<'a> {
 
             let packet = new_packet(retry_data, delay);
 
-            let run_status = self.run_test(packet.clone(), &resp_tx, &mut req_rx).await;
+            // A retry that kept its threads starts another process.
+            if let Some(admission) = &mut admission {
+                admission.process_starting();
+            }
+            let run_status = self
+                .run_test(packet.clone(), admission.as_mut(), &resp_tx, &mut req_rx)
+                .await;
 
             if run_status.result.is_success() {
                 // The test succeeded.
@@ -832,17 +839,38 @@ impl<'a> ExecutorContext<'a> {
     }
 
     /// Run an individual test in its own process.
-    #[instrument(level = "debug", skip(self, resp_tx, req_rx))]
+    #[instrument(level = "debug", skip(self, admission, resp_tx, req_rx))]
     async fn run_test(
         &self,
         test: TestPacket<'a>,
+        admission: Option<&mut TestAdmission<'_>>,
         resp_tx: &UnboundedSender<ExecutorEvent<'a>>,
         req_rx: &mut UnboundedReceiver<RunUnitRequest<'a>>,
     ) -> InternalExecuteStatus<'a> {
+        // With load-aware scheduling, wait for the turn to start the test's
+        // process before the test's clock starts, so that waiting for other
+        // tests' processes to start counts neither toward the test's timeouts
+        // nor toward its duration. Holders release the permit right after a
+        // spawn, which does not wait for anything else, so this wait cannot
+        // deadlock. It lasts as long as the spawns ahead of it, during which
+        // the test does not serve the dispatcher's requests (as it would not
+        // inside a spawn that waits for another): queries go unanswered, and
+        // a cancellation or a signal takes effect once the process started.
+        let start_permit = match &admission {
+            Some(admission) => Some(admission.start_permit().await),
+            None => None,
+        };
         let mut stopwatch = crate::time::stopwatch();
 
         match self
-            .run_test_inner(test.clone(), &mut stopwatch, resp_tx, req_rx)
+            .run_test_inner(
+                test.clone(),
+                admission,
+                start_permit,
+                &mut stopwatch,
+                resp_tx,
+                req_rx,
+            )
             .await
         {
             Ok(run_status) => run_status,
@@ -859,6 +887,8 @@ impl<'a> ExecutorContext<'a> {
     async fn run_test_inner(
         &self,
         test: TestPacket<'a>,
+        admission: Option<&mut TestAdmission<'_>>,
+        start_permit: Option<SemaphorePermit<'_>>,
         stopwatch: &mut StopwatchStart,
         resp_tx: &UnboundedSender<ExecutorEvent<'a>>,
         req_rx: &mut UnboundedReceiver<RunUnitRequest<'a>>,
@@ -982,15 +1012,21 @@ impl<'a> ExecutorContext<'a> {
             );
         }
 
+        let spawned = cmd.spawn(
+            self.capture_strategy,
+            self.interceptor.should_passthrough_stdin(),
+        );
+        // The process started, or failed to start: let the run's next test
+        // start its process, and count this test's threads as held by a
+        // process.
+        drop(start_permit);
+        if let Some(admission) = admission {
+            admission.process_started();
+        }
         let crate::test_command::Child {
             mut child,
             child_fds,
-        } = cmd
-            .spawn(
-                self.capture_strategy,
-                self.interceptor.should_passthrough_stdin(),
-            )
-            .map_err(|error| ChildStartError::Spawn(Arc::new(error)))?;
+        } = spawned.map_err(|error| ChildStartError::Spawn(Arc::new(error)))?;
 
         // Note: The PID stored here must be used with care -- it might be
         // outdated and have been reused by the kernel in case the process
@@ -1505,7 +1541,28 @@ struct TestAdmission<'s> {
     guard: Option<AdmissionGuard>,
 }
 
-impl TestAdmission<'_> {
+impl<'s> TestAdmission<'s> {
+    /// Waits until the test may start its process. See
+    /// [`LoadAwareScheduling::start_permit`].
+    async fn start_permit(&self) -> SemaphorePermit<'s> {
+        self.scheduling.start_permit().await
+    }
+
+    /// Notes that the test is about to start another process. A test that was
+    /// just admitted (again) is counted as starting already.
+    fn process_starting(&mut self) {
+        if let Some(guard) = &mut self.guard {
+            guard.process_starting();
+        }
+    }
+
+    /// Notes that the test's process started, or failed to start.
+    fn process_started(&mut self) {
+        if let Some(guard) = &mut self.guard {
+            guard.process_started();
+        }
+    }
+
     /// Releases the test's threads, for other tests to use.
     fn release(&mut self) {
         self.guard = None;

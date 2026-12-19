@@ -821,7 +821,12 @@ where
                 test_instance,
             }) => {
                 if self.run_stats.cancel_reason.is_some() {
-                    // The cancellation ends the wait, which starts no retry.
+                    // A cancelled run starts no retry. The unit may have
+                    // missed the cancellation while its attempt ran, so end
+                    // its wait by dropping its channel: it exits without a
+                    // Finished event, so stop tracking it here, as for
+                    // RetryStarted.
+                    self.running_tests.remove(test_instance.id());
                     return HandleEventResponse::None;
                 }
 
@@ -3000,7 +3005,7 @@ mod tests {
 
         // The first test waits to start, as well as for its retry.
         let _first_rx = send_waiting(&mut cx, first);
-        let _first_rx = send_started(&mut cx, first);
+        let mut first_rx = send_started(&mut cx, first);
         let mut second_rx = send_started(&mut cx, second);
         assert_eq!(
             take_event_summaries(&events),
@@ -3068,7 +3073,15 @@ mod tests {
             "a retry whose wait was ended by the cancellation does not count as \
              running, since it never runs",
         );
+        // The first test's retry missed the cancellation while its attempt
+        // ran, and only then begins to wait.
         send_waiting_for_readmission(&mut cx, first);
+        while first_rx.try_recv().is_ok() {}
+        assert_eq!(
+            first_rx.try_recv().unwrap_err(),
+            TryRecvError::Disconnected,
+            "the dispatcher ends a retry that begins to wait after the cancellation",
+        );
         assert!(
             send_retry_started(&mut cx, second).try_recv().is_err(),
             "a cancelled run starts no retry",

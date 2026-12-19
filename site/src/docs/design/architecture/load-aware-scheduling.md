@@ -25,7 +25,7 @@ With [load-aware scheduling](../../features/load-aware-scheduling.md), the nexte
 
 A test waits after nextest's own scheduler has picked it (bounded by the number of test threads and by [test groups](../../configuration/test-groups.md)), and before the executor reports it to the [dispatcher](runner-loop.md) as started. So:
 
-* A waiting test is not running: it counts as running, and its clock starts, only at admission. Until then, the progress bar and [status queries](../../reporting.md#live-output) show it as waiting.
+* A waiting test is not running: it counts as running only at admission, and its clock starts only after that, just before its process starts. Until then, the progress bar and [status queries](../../reporting.md#live-output) show it as waiting.
 * A waiting test holds its place in nextest's own scheduler, including its test group's slot. Load-aware scheduling only ever runs fewer tests at once than nextest would without it.
 * Setup scripts do not wait.
 
@@ -35,9 +35,14 @@ A test that is admitted within 20 ms is never reported as waiting, so in a run w
 
 Each run has a gate: a queue of waiting tests in the order nextest picked them, each with a weight (its `threads-required`, capped at the number of test threads). The head of the queue is admitted when the run's held threads plus its weight fit the run's share, **or when nothing of the run is running**. That floor guarantees that every run makes progress, and that a test heavier than its run's share still runs, alone. Keeping the queue in order preserves nextest's priorities, and keeps a heavy test from being overtaken forever.
 
+A test holds its threads from its admission, but the load signals see it only once its process runs: until then it uses no CPU, and the machine looks idle around it. So a run also reports to the ledger how many of its held threads belong to tests whose processes have not started yet: the fewest at any moment since its previous sync, so that tests that are only on their way to starting, as tests always briefly are, don't count, while tests that keep waiting for their processes to start do. Those threads use the run's share, but they don't fill the capacity, so they don't grow it (see [_The capacity_](#the-capacity)). A drop in that number is synced soon, since it may let the capacity grow; a rise is synced within 250 ms. A retry that keeps its threads counts as starting again until its next process has started.
+
+Where process creation is serialized within a process anyway (on Windows, the standard library serializes it, and on Unix platforms without atomic CLOEXEC other than macOS, nextest serializes fork/exec spawns), a run's test processes start one at a time. Starting a process can take long, for example on a loaded machine, so tests would otherwise wait for each other's processes to start inside the spawn, after their clocks started: their durations would grow with the number of tests in flight. Instead, a test waits for its turn just before its process starts: after it is reported as started, but before its clock starts, so the wait counts toward neither its timeouts nor its duration. The turn passes on as soon as the process has started, or failed to start. The test is not shown as waiting meanwhile, and it does not answer status queries: a cancellation or a signal reaches it once its process has started, as it would if the test waited inside the spawn. A test's own process start counts, as it does without the feature. Elsewhere, test processes start concurrently, as they do without the feature.
+
 The gate is owned by an actor: a thread per run, since ledger access is blocking file I/O. Tests communicate with it over a channel:
 
 * A test sends an admission request carrying a one-shot reply channel, and waits for the reply, which carries a guard.
+* Once the test's process has started, or failed to start, the guard tells the gate, which then no longer reports the test's threads as starting.
 * Dropping the guard sends a release. Sending does not block, so this works in `Drop`.
 * A test that stops waiting (because the run was cancelled) drops its end of the reply channel, and the actor skips it.
 * A test's process is registered with the actor from its spawn until it is reaped, so that the actor can measure how long the run's tests wait for a CPU.
@@ -48,7 +53,7 @@ Between requests, the actor syncs with the ledger: 100 ms after what the run hol
 
 The runs coordinate through a directory, the ledger, named `runs-v1` in the scheduling directory. Each run has a JSON file in it, named after its run ID, which only that run writes. The file holds:
 
-* `run`: the threads the run holds, the threads it wants (held plus those of its waiting tests, capped at its test threads), the threads its next waiting test needs, its running tests, how long they waited for a CPU, the CPUs it may use, whether it reads the machine-wide signals, and a heartbeat. Until a run's first test asks for admission (for example, while setup scripts run), the run wants all of its test threads.
+* `run`: the threads the run holds, how many of them belong to tests whose processes have not started yet, the threads it wants (held plus those of its waiting tests, capped at its test threads), the threads its next waiting test needs, its running tests, how long they waited for a CPU, the CPUs it may use, whether it reads the machine-wide signals, and a heartbeat. Until a run's first test asks for admission (for example, while setup scripts run), the run wants all of its test threads.
 * `capacity`: the newest machine-wide capacity that the run knows of: the capacity in test threads, when it was last updated and how many times since it was initialized, the raw counters it was computed from, and why it is held back, if it is.
 
 Each sync reads every file in the directory, computes the run's share from what it read, and writes the run's own file: to a temporary file first, which it then renames over the old one. A rename replaces the file atomically, so a run reads either the old or the new contents, never a mix. On Windows, the standard library renames with POSIX semantics where the file system supports them (as NTFS does), which replaces a file even while another run has it open for reading. Elsewhere (for example, on FAT or some network shares), a rename while another run reads the file fails, and is retried like any failed sync. Nothing is locked, so no run ever waits for another (see [_A shared file with a lock_](#a-shared-file-with-a-lock) for why that matters).
@@ -112,7 +117,7 @@ The capacity is then capped at what the runs want, and is never less than one th
 
 The reasoning behind these rules:
 
-* **Decisions take effect only as tests finish or start**, since running tests are never stopped. So the capacity does not decrease again while the runs still hold more than it, and grows only while it is in use: otherwise, a few readings in a row would compound one decision. The capacity counts as in use when the runs' held threads fill it, or when some run has tests running and its next test does not fit its share (weights above one may never add up to the capacity exactly).
+* **Decisions take effect only as tests finish or start**, since running tests are never stopped. So the capacity does not decrease again while the runs still hold more than it, and grows only while it is in use: otherwise, a few readings in a row would compound one decision. The capacity counts as in use when the runs' held threads of tests whose processes have started fill it, or when some run whose tests have all started has tests running and its next test does not fit its share (weights above one may never add up to the capacity exactly). Threads of tests whose processes have not started yet still count toward what the runs hold, so the capacity does not decrease again while they exceed it.
 * **The floor is not a decrease in progress.** A run that runs a single test counts only up to its share, since it holds more than that only because of the floor.
 * **Growing by all of the idle CPUs** is safe while the tests hardly wait for a CPU (see below): they run steadily, so the idle CPUs are room that the next tests will use. Otherwise, the tests wake up often, so one reading's idle time says less about the next, and **growing by half of the idle CPUs** keeps a single reading from overshooting.
 * **Decreasing by an eighth** keeps the capacity near full when the CPU is only slightly oversubscribed.
@@ -192,6 +197,7 @@ The [GNU make jobserver](https://www.gnu.org/software/make/manual/html_node/Job-
 ## Limitations
 
 * All runs weigh the same: there are no priorities between runs.
+* Where process creation is serialized within a process (Windows, and Unix platforms without atomic CLOEXEC other than macOS), a run starts one test process at a time, so a run of many very short tests is bounded by how fast processes start.
 * Stopping the nextest process alone (as opposed to Ctrl-Z, which stops its tests too) leaves its tests running while its file expires. Other runs then admit more tests than the capacity, until those tests finish.
 * Heartbeats use the wall clock, so that they can be compared between processes. A jump of the wall clock by more than 3 seconds briefly makes the other runs look expired.
 * On Windows, a run in the idle priority class on a machine saturated by work of normal priority can go without CPU time for about 4 seconds, until the scheduler's boost for starved threads picks it up: longer than the heartbeat expiry. The other runs then stop counting it for a moment. Its tests are in the same priority class, though, so they are starved alike, and add little load meanwhile.

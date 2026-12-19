@@ -55,11 +55,16 @@ const CPU_WAIT_LOW: f64 = 0.03;
 pub(super) struct TotalDemand {
     /// Threads held by running tests.
     pub(super) held: u32,
+    /// Of `held`, the threads of tests whose processes have started. Until
+    /// its process runs, a test uses no CPU, so only these fill the capacity.
+    pub(super) started: u32,
     /// Threads held plus threads wanted by tests waiting for admission.
     pub(super) wanted: u32,
-    /// Whether some run has tests running and its next test does not fit its
-    /// share of the current capacity. Weights above one may never add up to
-    /// the capacity exactly, so this, too, means the capacity is in use.
+    /// Whether some run has tests running, all of them past the start of their
+    /// processes at some moment since the run's previous sync, and its next
+    /// test does not fit its share of the current capacity. Weights above one
+    /// may never add up to the capacity exactly, so this, too, means the
+    /// capacity is in use.
     pub(super) blocked: bool,
 }
 
@@ -108,7 +113,7 @@ pub(super) fn next_capacity(
             None => reading.idle_cores < IDLE_CORES_LOW,
         };
     let draining = demand.held > current;
-    let filled = demand.held >= current || demand.blocked;
+    let filled = demand.started >= current || demand.blocked;
     let memory = Some(HoldBack::MemoryPressure);
     let cpu = Some(HoldBack::CpuSaturated);
 
@@ -216,6 +221,7 @@ mod tests {
     fn demand(held: u32, wanted: u32) -> TotalDemand {
         TotalDemand {
             held,
+            started: held,
             wanted,
             blocked: false,
         }

@@ -13,6 +13,7 @@ use super::{
 use crate::{
     errors::{DisplayErrorChain, LoadAwareSchedulingDirError, LoadAwareSchedulingError},
     helpers::plural,
+    test_command::SPAWNS_ARE_SERIAL,
 };
 use camino::Utf8PathBuf;
 use etcetera::{BaseStrategy, HomeDirError, choose_base_strategy};
@@ -28,7 +29,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime},
 };
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, SemaphorePermit, watch};
 use tracing::{debug, error, trace, warn};
 
 /// While a run has tests waiting for admission, it syncs this often, so that
@@ -139,6 +140,9 @@ pub(crate) struct LoadAwareScheduling {
     actor: Option<JoinHandle<()>>,
     /// The ID of the next test process to track.
     next_process: AtomicU64,
+    /// Lets one of the run's test processes start at a time where process
+    /// creation is serialized anyway.
+    process_starts: Semaphore,
 }
 
 /// The state of load-aware scheduling for a run, as of its last sync with
@@ -207,6 +211,11 @@ impl LoadAwareScheduling {
             snapshot,
             actor: Some(handle),
             next_process: AtomicU64::new(0),
+            process_starts: Semaphore::new(if SPAWNS_ARE_SERIAL {
+                1
+            } else {
+                test_threads.max(1)
+            }),
         })
     }
 
@@ -225,6 +234,23 @@ impl LoadAwareScheduling {
     /// threads.
     pub(crate) async fn admit(&self, weight: usize, front: bool) -> AdmissionGuard {
         request_admission(&self.requests, weight, front).await
+    }
+
+    /// Waits until an admitted test may start its process, and returns a
+    /// permit to drop once the process has started, or failed to start.
+    ///
+    /// Where process creation is serialized within a process anyway (see
+    /// [`SPAWNS_ARE_SERIAL`]), the run's test processes start one at a time,
+    /// in the order the tests call this: starting a process can take long on
+    /// a loaded machine, and without this, tests would wait for each other's
+    /// processes to start inside the spawn, with their clocks running. The
+    /// executor waits for the permit before it starts a test's clock instead.
+    /// Elsewhere, this does not wait.
+    pub(crate) async fn start_permit(&self) -> SemaphorePermit<'_> {
+        self.process_starts
+            .acquire()
+            .await
+            .expect("the semaphore is never closed")
     }
 
     /// Samples how long the test process `pid` waits for a CPU, until the
@@ -273,6 +299,8 @@ impl Drop for LoadAwareScheduling {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Report {
     held: u32,
+    /// Of `held`, the threads of tests whose processes have not started yet.
+    starting: u32,
     wanted: u32,
     next_weight: u32,
     running: u32,
@@ -417,6 +445,8 @@ impl Actor {
                 front,
                 reply,
             } => self.gate.enqueue(weight, front, reply),
+            Request::ProcessStarted { weight } => self.gate.process_started(weight),
+            Request::ProcessStarting { weight } => self.gate.process_starting(weight),
             Request::Release { weight } => self.gate.release(weight),
             Request::Track { id, process } => self.processes.insert(id, process),
             Request::Untrack { id } => self.processes.remove(id),
@@ -428,6 +458,7 @@ impl Actor {
     fn report(&self) -> Report {
         Report {
             held: self.gate.held(),
+            starting: self.gate.starting_low(),
             wanted: self.gate.wanted(self.test_threads),
             next_weight: self.gate.next_weight(),
             running: self.gate.running(),
@@ -436,10 +467,22 @@ impl Actor {
 
     /// Records when the report first differed from the last one synced. A
     /// change that is undone before it is synced is not synced at all.
+    ///
+    /// More threads starting is no change: the run's tests start their
+    /// processes all the time, and the next sync carries it anyway. Fewer is,
+    /// since it may let the capacity grow.
     fn note_change(&mut self, now: Instant) {
-        let changed = self
-            .last_reported
-            .is_some_and(|(last, _)| last != self.report());
+        let current = self.report();
+        let changed = self.last_reported.is_some_and(|(last, _)| {
+            current.starting < last.starting
+                || Report {
+                    starting: 0,
+                    ..last
+                } != Report {
+                    starting: 0,
+                    ..current
+                }
+        });
         self.changed_at = changed.then(|| self.changed_at.unwrap_or(now));
     }
 
@@ -450,13 +493,16 @@ impl Actor {
         if let Some(retry_at) = self.retry_at {
             return Some(retry_at);
         }
-        let Some((_, at)) = self.last_reported else {
+        let Some((last, at)) = self.last_reported else {
             return Some(now);
         };
+        // Tests that were still starting when the run last synced, and still
+        // are, are reported soon, though not as soon as a change.
+        let starting_rose = self.gate.starting_low() > last.starting;
         let interval = if !self.sharing {
             // The run has only announced itself.
             CHANGE_SYNC
-        } else if self.gate.waiting() == 0 && !self.leader {
+        } else if self.gate.waiting() == 0 && !self.leader && !starting_rose {
             IDLE_SYNC
         } else {
             CONTENDED_SYNC
@@ -486,6 +532,7 @@ impl Actor {
         let input = SyncInput {
             key: &self.key,
             held: report.held,
+            starting: report.starting,
             wanted: report.wanted,
             next_weight: report.next_weight,
             running: report.running,
@@ -547,6 +594,7 @@ impl Actor {
     fn synced(&mut self, now: Instant, (report, out): (Report, SyncOutput)) {
         self.processes.keep();
         self.last_reported = Some((report, now));
+        self.gate.reset_starting_low();
         self.leader = out.leader;
         self.changed_at = None;
         if self.announced {
@@ -670,6 +718,7 @@ fn log_synced(snapshot: &SchedulingSnapshot, report: Report, waiting: usize, out
         hold_back = ?snapshot.hold_back,
         runs = snapshot.runs,
         held = report.held,
+        starting = report.starting,
         wanted = report.wanted,
         waiting,
         incompatible = snapshot.incompatible,
@@ -766,9 +815,17 @@ mod tests {
             self.actor.gate.admit_for_test(weight, front)
         }
 
-        /// Handles the releases sent by dropped guards.
-        fn handle_releases(&mut self) {
-            self.actor.gate.handle_releases_for_test(&self.receiver);
+        /// Admits a test that fits, and starts its process.
+        fn start(&mut self, weight: u32) -> AdmissionGuard {
+            let mut guard = self.admit(weight, false).try_recv().expect("fits");
+            guard.process_started();
+            self.handle_requests();
+            guard
+        }
+
+        /// Handles the process starts and releases sent by guards.
+        fn handle_requests(&mut self) {
+            self.actor.gate.handle_requests_for_test(&self.receiver);
         }
 
         fn ledger_dir(&self) -> Utf8PathBuf {
@@ -793,7 +850,7 @@ mod tests {
         let mut harness = Harness::announced(8, 4);
         let t0 = Instant::now();
         assert_eq!(harness.actor.next_sync(t0), Some(t0), "never synced");
-        let first = harness.admit(1, false).try_recv().expect("fits");
+        let first = harness.start(1);
         harness.actor.sync(t0);
         assert!(harness.actor.leader, "alone, the run updates the capacity");
         assert_eq!(
@@ -811,14 +868,14 @@ mod tests {
 
         let t1 = t0 + Duration::from_millis(850);
         drop(first);
-        harness.handle_releases();
+        harness.handle_requests();
         harness.actor.note_change(t1);
         assert_eq!(
             harness.actor.next_sync(t1),
             Some(t1 + CHANGE_SYNC),
             "a change is synced a while after it happened, not after the last sync"
         );
-        let second = harness.admit(1, false).try_recv().expect("fits");
+        let second = harness.start(1);
         harness.actor.note_change(t1 + Duration::from_millis(50));
         assert_eq!(
             harness.actor.next_sync(t1),
@@ -835,6 +892,59 @@ mod tests {
             "waiting tests poll for freed capacity"
         );
         drop((second, waiting));
+    }
+
+    #[test]
+    fn a_test_is_reported_as_starting_until_its_process_started() {
+        let mut harness = Harness::announced(8, 4);
+        let mut first = harness.admit(2, false).try_recv().expect("fits");
+        let mut second = harness.admit(1, false).try_recv().expect("fits");
+        // As after a sync.
+        harness.actor.gate.reset_starting_low();
+        let report = harness.actor.report();
+        assert_eq!(
+            (report.held, report.starting, report.running),
+            (3, 3, 2),
+            "a test whose process has not started holds its threads, but uses no CPU yet"
+        );
+        harness.actor.last_reported = Some((report, Instant::now()));
+        first.process_started();
+        harness.handle_requests();
+        let report = harness.actor.report();
+        assert_eq!((report.held, report.starting, report.running), (3, 1, 2));
+        harness.actor.note_change(Instant::now());
+        assert!(
+            harness.actor.changed_at.is_some(),
+            "fewer threads starting may let the capacity grow: it is synced soon"
+        );
+        harness.actor.changed_at = None;
+        harness.actor.last_reported = Some((
+            Report {
+                starting: 0,
+                ..report
+            },
+            Instant::now(),
+        ));
+        harness.actor.note_change(Instant::now());
+        assert_eq!(
+            harness.actor.changed_at, None,
+            "more threads starting alone is no change"
+        );
+        harness.actor.leader = false;
+        let (_, at) = harness.actor.last_reported.unwrap();
+        assert_eq!(
+            harness.actor.next_sync(at),
+            Some(at + CONTENDED_SYNC),
+            "but it is synced within the contended interval, though nothing waits"
+        );
+        second.process_started();
+        harness.handle_requests();
+        drop(second);
+        harness.handle_requests();
+        drop(first);
+        harness.handle_requests();
+        let report = harness.actor.report();
+        assert_eq!((report.held, report.starting, report.running), (0, 0, 0));
     }
 
     #[test]
@@ -881,7 +991,7 @@ mod tests {
         assert_eq!(report.wanted, 6, "still no test: the claim stays");
         assert_eq!(harness.actor.gate.share(), 4, "half of 8 cores");
         drop(harness.admit(1, false));
-        harness.handle_releases();
+        harness.handle_requests();
         harness.actor.sync(now);
         let (report, _) = harness.actor.last_reported.unwrap();
         assert_eq!(report.wanted, 0, "after the first test, real demand");
@@ -1048,7 +1158,7 @@ mod tests {
              if the ledger recovers"
         );
         drop(running);
-        harness.handle_releases();
+        harness.handle_requests();
         assert!(
             waiting.try_recv().is_err(),
             "no more tests start, even with nothing running"
@@ -1154,6 +1264,7 @@ mod tests {
             let input = SyncInput {
                 key: "probe",
                 held: 0,
+                starting: 0,
                 wanted: 0,
                 next_weight: 0,
                 running: 0,
