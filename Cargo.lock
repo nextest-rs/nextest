@@ -1914,15 +1914,25 @@ checksum = "3d3067d79b975e8844ca9eb072e16b31c3c1c36928edf9c6789548c524d0d954"
 
 [[package]]
 name = "iddqd"
-version = "0.5.0"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9c6a3a37e36cfd4170bf01265cb987a40993369198fb072c1a0041c0cc485cf"
+checksum = "b91cb39edce7817db07a6d733bf06e074e29d0430cfe7239fc9fc1afd6c51c76"
 dependencies = [
  "allocator-api2",
  "equivalent",
  "foldhash 0.2.0",
  "hashbrown 0.17.1",
+ "iddqd-btree",
  "serde_core",
+]
+
+[[package]]
+name = "iddqd-btree"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be212d582b17d07ad169f0adb5908f01362d279969def0476326b585ed561282"
+dependencies = [
+ "allocator-api2",
 ]
 
 [[package]]
