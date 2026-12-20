@@ -110,7 +110,7 @@ pretty_assertions = "1.4.1"
 proptest = "1.11.0"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 quick-junit = "0.9.0"
-rand = "0.10.4"
+rand = "0.10.5"
 recursion = "0.5.4"
 regex = "1.13.2"
 regex-syntax = "0.8.12"
