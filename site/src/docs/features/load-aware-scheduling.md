@@ -16,7 +16,7 @@ description: Sharing test concurrency between the nextest runs on a machine, fol
 
 By default, each nextest run decides on its own how many tests to run at once. When several runs share a machine, for example, in different terminals, worktrees, or coding agents, each of them runs as many tests as there are CPUs. The machine is then oversubscribed: tests run slower, and can hit [slow and terminate timeouts](slow-tests.md) they would pass on an idle machine.
 
-With load-aware scheduling, the nextest runs on a machine share one test capacity, which follows the machine's CPU and memory load. A test waits for room in its run's share after nextest has picked it, and before it starts. The wait counts toward neither the test's slow and terminate timeouts nor its duration. (It does count toward the [global timeout](slow-tests.md#setting-a-global-timeout), which applies to the run as a whole.)
+With load-aware scheduling, the nextest runs on a machine share one test capacity, which follows the machine's CPU and memory load. A test waits for room in its run's share after nextest has picked it, and before it starts. The wait counts toward neither the test's slow and terminate timeouts nor its duration. It counts toward the run's [global timeout](slow-tests.md#setting-a-global-timeout) only in part (see [_The global timeout_](#the-global-timeout)).
 
 ## Enabling load-aware scheduling
 
@@ -49,6 +49,15 @@ Tests that sleep or wait for I/O leave CPUs idle, so the capacity grows past the
 ### Retries
 
 If [retries have a delay](retries.md#delays-and-backoff), a test gives up its threads during each delay. Before the next attempt, it waits again, ahead of its run's other waiting tests. Without a delay (the default), the test keeps its share between attempts.
+
+### The global timeout
+
+A run's [global timeout](slow-tests.md#setting-a-global-timeout) counts the run's time in proportion to the share of its test threads in flight that run rather than wait for load-aware scheduling. A moment counts fully while no test waits, a quarter of it counts while 1 of 4 threads in flight runs, and none of it counts while tests wait and none runs. So a run that is slowed down because it shares the machine is not cut for that: a run held to 1 of its 16 test threads can take up to 16 times the global timeout. Two rules keep the global timeout a bound:
+
+* A test attempt that has run for the global timeout still cuts the run, as without load-aware scheduling, so a hung test is cut on time. An attempt's time counts from when it is reported as started.
+* A run whose tests wait while none runs, without a break, for the global timeout is cut too, so a run that gets no room ends. A run that keeps running tests, even one at a time, is never cut by this rule.
+
+Threads are counted as [`threads-required`](../configuration/threads-required.md) says. The cancellation message and the scheduling summary say how much time the global timeout did not count, or that no test could run. Without a global timeout, or with load-aware scheduling off, nothing changes.
 
 ## Output
 

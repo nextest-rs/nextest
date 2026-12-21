@@ -166,6 +166,21 @@ Without a delay between attempts, which is the default, a test keeps its admissi
 
 With a delay, the test releases its threads during the delay, so that other tests can use them. Before the next attempt, it waits again, at the front of its run's queue, since a retry is work that has already started. The wait happens before the retry is reported as started, so the retry's clock does not count it either. A cancellation during that wait ends the test the same way as a cancellation during the delay.
 
+## The global timeout
+
+A profile's global timeout bounds how long a run takes. Waiting for load-aware scheduling should not count against it: a run that shares the machine with others would otherwise be cut for being throttled, with many of its tests never run, although none of them hung. But the global timeout must still end a run that never gets room, and still cut a hung test.
+
+So the dispatcher counts the run's time in proportion to the test threads in flight that run rather than wait: the threads of the tests it has seen start, against those of the tests reported as waiting to start or to be admitted again before a retry. A moment counts fully while no test waits (including while setup scripts run), and not at all while tests wait and none runs. A test waiting for its turn to start its process has been reported as started, and a test in the delay before a retry keeps its place among the running tests, so both count as running. The global timeout then approximates how long the run would have taken with the room it asked for.
+
+Two rules keep it a bound:
+
+* A test attempt that has run for the global timeout, counted from when the attempt was reported as started, cuts the run. This restores what the global timeout guarantees without the feature, that no test runs longer than it, so a hung test is cut on time, even while the run's other tests wait behind it.
+* A stall, in which tests wait and none runs, that lasts without a break for the global timeout cuts the run. The gate admits a run's next test whenever nothing of the run holds threads (see [_The per-run gate_](#the-per-run-gate)), so a run with demand normally runs no test only between one test finishing and the next being admitted and reported as started. A long stall means that the run's scheduling is stuck, for example in blocking file I/O on the ledger. The stall must last without a break: at a share of one thread, the run passes through a brief stall after every test, and those must not add up to a cut. A run that keeps running tests, however slowly, is never cut by this rule.
+
+There is no other wall-clock limit: a run held to a small share of its test threads takes correspondingly longer before its global timeout cuts it. A fixed multiple of the global timeout would cut runs that are throttled more than that, as on a machine shared by many runs.
+
+The accounting runs on the dispatcher's stopwatch, which does not advance while nextest is stopped; the global timeout's sleep is reset only when the threads in flight change. The time not counted, and whether a stall cut the run, are reported with the run's scheduling state, so that the cancellation message for a global timeout and the scheduling summary can name them. Scheduling events are not recorded, so a replayed run shows the cancellation message without them. With load-aware scheduling off, or without a global timeout (its default is about 30 years), the global timeout's sleep is never reset, and it counts wall time as before. A test admitted within 20 ms is never reported as waiting, so such a short wait counts fully.
+
 ## Rejected alternatives
 
 ### A target runner or wrapper script

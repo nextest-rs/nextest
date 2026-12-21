@@ -7,7 +7,10 @@
 //! receives events from the executor and from other inputs (e.g. signal and
 //! input handling), and sends events to the reporter.
 
-use super::{RunUnitRequest, RunnerTaskState, ShutdownRequest};
+use super::{
+    RunUnitRequest, RunnerTaskState, ShutdownRequest,
+    global_timeout::{GlobalTimeoutClock, InFlight},
+};
 use crate::{
     config::{
         elements::{FlakyResult, MaxFail, TerminateMode},
@@ -70,6 +73,10 @@ pub(super) struct DispatcherContext<'a, F> {
     run_stats: RunStats,
     max_fail: MaxFail,
     global_timeout: Duration,
+    // The global timeout's clock, if load-aware scheduling is enabled and a
+    // global timeout is set: tests that wait for load-aware scheduling don't
+    // count against it.
+    global_timeout_clock: Option<GlobalTimeoutClock>,
     running_setup_script: Option<ContextSetupScript<'a>>,
     running_tests: IdOrdMap<ContextTestInstance<'a>>,
     // Tests waiting for load-aware scheduling before they start. These are
@@ -118,6 +125,7 @@ where
             },
             max_fail,
             global_timeout,
+            global_timeout_clock: None,
             running_setup_script: None,
             running_tests: IdOrdMap::new(),
             waiting_tests: IdOrdMap::new(),
@@ -157,12 +165,22 @@ where
         let mut global_timeout_sleep =
             std::pin::pin!(crate::time::pausable_sleep(self.global_timeout));
         let mut global_timeout_fired = false;
+        self.global_timeout_clock = (self.scheduling.is_some()
+            && GlobalTimeoutClock::is_set(self.global_timeout))
+        .then(|| GlobalTimeoutClock::new(self.global_timeout, self.stopwatch.snapshot().active));
 
         // This is the interval at which tick events are sent to the reporter.
         let mut tick_interval = tokio::time::interval(self.tick_interval);
         tick_interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
         loop {
+            // Tests that started, finished or began or ended a wait for
+            // load-aware scheduling change how fast the global timeout's clock
+            // runs.
+            if let Some(remaining) = self.update_global_timeout_clock() {
+                global_timeout_sleep.as_mut().reset(remaining);
+            }
+
             let internal_event = tokio::select! {
                 _ = &mut global_timeout_sleep, if !global_timeout_fired => {
                     global_timeout_fired = true;
@@ -691,6 +709,7 @@ where
             InternalEvent::Executor(ExecutorEvent::WaitingForAdmission {
                 stress_index,
                 test_instance,
+                threads,
                 req_rx_tx,
             }) => {
                 if self.run_stats.cancel_reason.is_some() {
@@ -705,7 +724,7 @@ where
                     debug!(test = ?test_instance.id(), "test task died, ignoring");
                     return HandleEventResponse::None;
                 }
-                self.new_waiting_test(test_instance, req_tx);
+                self.new_waiting_test(test_instance, req_tx, threads);
                 self.basic_callback(TestEventKind::TestWaiting {
                     stress_index,
                     test_instance: test_instance.id(),
@@ -717,6 +736,7 @@ where
             InternalEvent::Executor(ExecutorEvent::Started {
                 stress_index,
                 test_instance,
+                threads,
                 slot_assignment,
                 command_line,
                 req_rx_tx,
@@ -760,7 +780,7 @@ where
                         return HandleEventResponse::None;
                     }
                 }
-                self.new_test(test_instance, req_tx, flaky_result);
+                self.new_test(test_instance, req_tx, flaky_result, threads);
                 if waited {
                     self.scheduling_updated();
                 }
@@ -860,6 +880,10 @@ where
                 }
 
                 let waited = self.finish_readmission(test_instance.id());
+                let now = self.stopwatch.snapshot().active;
+                if let Some(mut test) = self.running_tests.get_mut(test_instance.id()) {
+                    test.attempt_started = Some(now);
+                }
 
                 // Write the status line before unblocking the executor (same
                 // reasoning as the Started case above).
@@ -958,6 +982,12 @@ where
             }
             InternalEvent::Signal(event) => self.handle_signal_event(event),
             InternalEvent::GlobalTimeout => {
+                // Report the time that the global timeout did not count, up to
+                // now, before the cancellation.
+                if self.global_timeout_clock.is_some() {
+                    self.update_global_timeout_clock();
+                    self.scheduling_updated();
+                }
                 self.begin_cancel(CancelReason::GlobalTimeout, CancelEvent::GlobalTimeout)
             }
             InternalEvent::Input(InputEvent::Info) => {
@@ -1010,16 +1040,20 @@ where
         instance: TestInstance<'a>,
         req_tx: UnboundedSender<RunUnitRequest<'a>>,
         flaky_result: FlakyResult,
+        threads: usize,
     ) {
         // Track this test as seen for rerun tracking.
         self.rerun_cx.mark_seen(instance.id());
 
+        let attempt_started = Some(self.stopwatch.snapshot().active);
         if let Err(error) = self.running_tests.insert_unique(ContextTestInstance {
             instance,
             past_attempts: Vec::new(),
             req_tx,
             flaky_result,
             waiting_since: None,
+            threads,
+            attempt_started,
         }) {
             panic!(
                 "new test instance expected, but already exists: {:?}",
@@ -1032,11 +1066,13 @@ where
         &mut self,
         instance: TestInstance<'a>,
         req_tx: UnboundedSender<RunUnitRequest<'a>>,
+        threads: usize,
     ) {
         if let Err(error) = self.waiting_tests.insert_unique(WaitingTestInstance {
             instance,
             req_tx,
             waiting_since: self.stopwatch.snapshot().active,
+            threads,
         }) {
             panic!(
                 "new waiting test instance expected, but already exists: {:?}",
@@ -1116,6 +1152,46 @@ where
         }
     }
 
+    /// Brings the global timeout's clock, if there is one, up to date with the
+    /// tests in flight, and returns the time until the global timeout fires if
+    /// that changed.
+    fn update_global_timeout_clock(&mut self) -> Option<Duration> {
+        self.global_timeout_clock.as_ref()?;
+        // While nextest is stopped, and until it handles the continuation, the
+        // stopwatch's time includes the stop: the clock catches up once the
+        // stopwatch resumed, since it compares against the tests it saw last.
+        if self.stopwatch.is_paused() {
+            return None;
+        }
+        let threads = |threads: usize| u64::try_from(threads).unwrap_or(u64::MAX);
+        let mut in_flight = InFlight::default();
+        for test in &self.running_tests {
+            if test.is_waiting() {
+                in_flight.waiting = in_flight.waiting.saturating_add(threads(test.threads));
+                continue;
+            }
+            // A test in the delay before a retry counts as running.
+            in_flight.running = in_flight.running.saturating_add(threads(test.threads));
+            if let Some(started) = test.attempt_started {
+                in_flight.oldest_attempt = Some(
+                    in_flight
+                        .oldest_attempt
+                        .map_or(started, |oldest| oldest.min(started)),
+                );
+            }
+        }
+        for test in &self.waiting_tests {
+            in_flight.waiting = in_flight.waiting.saturating_add(threads(test.threads));
+        }
+        let now = self.stopwatch.snapshot().active;
+        let clock = self.global_timeout_clock.as_mut()?;
+        let (excluded, remaining) = clock.update(now, in_flight);
+        if let Some(scheduling) = &mut self.scheduling {
+            scheduling.summary.timeout_excluded += excluded;
+        }
+        remaining
+    }
+
     /// Reports the state of load-aware scheduling, if it is enabled, with the
     /// latest snapshot.
     fn scheduling_updated(&mut self) {
@@ -1127,6 +1203,14 @@ where
         let progress = SchedulingProgress {
             waiting: self.waiting(),
             snapshot,
+            timeout_excluded: self
+                .global_timeout_clock
+                .as_ref()
+                .map_or(Duration::ZERO, GlobalTimeoutClock::excluded),
+            timeout_stalled: self
+                .global_timeout_clock
+                .as_ref()
+                .is_some_and(|clock| clock.stalled_out(self.stopwatch.snapshot().active)),
         };
         self.basic_callback(TestEventKind::SchedulingUpdated { progress });
     }
@@ -1762,6 +1846,11 @@ struct ContextTestInstance<'a> {
     // While the test waits for load-aware scheduling to admit it again before
     // a retry, how long the run had been going for when it began to wait.
     waiting_since: Option<Duration>,
+    // The test threads the test needs.
+    threads: usize,
+    // While an attempt of the test runs, how long the run had been going for
+    // when the attempt started.
+    attempt_started: Option<Duration>,
 }
 
 impl<'a> IdOrdItem for ContextTestInstance<'a> {
@@ -1780,6 +1869,7 @@ impl<'a> IdOrdItem for ContextTestInstance<'a> {
 impl ContextTestInstance<'_> {
     fn attempt_failed_will_retry(&mut self, run_status: ExecuteStatus<LiveSpec>) {
         self.past_attempts.push(run_status);
+        self.attempt_started = None;
     }
 
     fn is_waiting(&self) -> bool {
@@ -1812,6 +1902,8 @@ struct WaitingTestInstance<'a> {
     req_tx: UnboundedSender<RunUnitRequest<'a>>,
     // How long the run had been going for when the test began to wait.
     waiting_since: Duration,
+    // The test threads the test needs.
+    threads: usize,
 }
 
 impl<'a> IdOrdItem for WaitingTestInstance<'a> {
@@ -2087,7 +2179,7 @@ mod tests {
         let events = Mutex::new(Vec::new());
         let mut cx = cancel_test_cx(&events);
         let (req_tx, _req_rx) = unbounded_channel();
-        cx.new_test(instance, req_tx, FlakyResult::default());
+        cx.new_test(instance, req_tx, FlakyResult::default(), 1);
         assert_eq!(cx.running(), 1);
 
         // Before cancellation, a retry is accepted and the test stays tracked.
@@ -2976,6 +3068,7 @@ mod tests {
         let (req_rx_tx, mut req_rx_rx) = oneshot::channel();
         let response = cx.handle_event(InternalEvent::Executor(
             ExecutorEvent::WaitingForAdmission {
+                threads: 1,
                 stress_index: None,
                 test_instance: second,
                 req_rx_tx,
@@ -2992,6 +3085,75 @@ mod tests {
             take_event_summaries(&events),
             ["2 tests waited, capacity 8..=8, up to 2 runs", "finished"],
             "the summary of load-aware scheduling precedes the end of the run",
+        );
+    }
+
+    #[test]
+    fn the_global_timeout_clock_follows_the_threads_in_flight() {
+        let fixture = SchedulingFixture::new();
+        let [first, second] = fixture.instances();
+        let (_publisher, snapshots) = fixture.snapshots();
+        let events = Mutex::new(Vec::new());
+        let mut cx = scheduling_test_cx(&events, snapshots);
+        cx.global_timeout_clock = Some(GlobalTimeoutClock::new(
+            Duration::from_secs(60),
+            cx.stopwatch.snapshot().active,
+        ));
+
+        let _first_rx = send_started(&mut cx, first);
+        let _second_rx = send_waiting(&mut cx, second);
+        assert!(
+            cx.update_global_timeout_clock().is_some(),
+            "the global timeout's deadline moves"
+        );
+        let in_flight = cx
+            .global_timeout_clock
+            .as_ref()
+            .expect("the clock is set")
+            .in_flight_for_test();
+        assert_eq!((in_flight.running, in_flight.waiting), (1, 1));
+        assert!(
+            in_flight.oldest_attempt.is_some(),
+            "the running attempt can cut the run"
+        );
+        assert_eq!(cx.update_global_timeout_clock(), None, "nothing changed");
+        cx.stopwatch.pause();
+        let _second_rx = send_started(&mut cx, second);
+        assert_eq!(
+            cx.update_global_timeout_clock(),
+            None,
+            "while nextest is stopped, the clock does not move"
+        );
+        cx.stopwatch.resume();
+        assert!(
+            cx.update_global_timeout_clock().is_some(),
+            "after the continuation, the clock catches up with the second test's start"
+        );
+        take_event_summaries(&events);
+
+        let response = cx.handle_event(InternalEvent::GlobalTimeout);
+        assert_eq!(
+            response,
+            HandleEventResponse::Cancel(CancelEvent::GlobalTimeout)
+        );
+        assert_eq!(
+            take_event_summaries(&events),
+            ["0 waiting", "cancelled, 2 running"],
+            "the time not counted is reported before the cancellation"
+        );
+        let excluded = cx
+            .global_timeout_clock
+            .as_ref()
+            .expect("the clock is set")
+            .excluded();
+        assert_eq!(
+            cx.scheduling
+                .as_ref()
+                .expect("scheduling is enabled")
+                .summary
+                .timeout_excluded,
+            excluded,
+            "the summary adds up what the clock did not count"
         );
     }
 
@@ -3335,6 +3497,7 @@ mod tests {
     {
         let (req_rx_tx, mut req_rx_rx) = oneshot::channel();
         let response = cx.handle_event(InternalEvent::Executor(ExecutorEvent::Started {
+            threads: 1,
             stress_index: None,
             test_instance,
             slot_assignment: global_slot_assignment(0),
@@ -3396,6 +3559,7 @@ mod tests {
         let (req_rx_tx, mut req_rx_rx) = oneshot::channel();
         let response = cx.handle_event(InternalEvent::Executor(
             ExecutorEvent::WaitingForAdmission {
+                threads: 1,
                 stress_index: None,
                 test_instance,
                 req_rx_tx,

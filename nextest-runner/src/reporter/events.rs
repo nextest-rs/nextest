@@ -493,6 +493,14 @@ pub struct SchedulingProgress {
 
     /// The run's scheduling state as of its last sync with the other runs.
     pub snapshot: SchedulingSnapshot,
+
+    /// The time that the global timeout did not count so far, because tests
+    /// waited for load-aware scheduling. Zero unless a global timeout is set.
+    pub timeout_excluded: Duration,
+
+    /// Whether tests waited and none ran for the whole global timeout, which
+    /// then cuts the run.
+    pub timeout_stalled: bool,
 }
 
 /// A summary of load-aware scheduling over a run.
@@ -519,6 +527,11 @@ pub struct SchedulingSummary {
 
     /// Whether runs of an incompatible version of nextest were seen.
     pub saw_incompatible: bool,
+
+    /// The time that the global timeout did not count, because tests waited
+    /// for load-aware scheduling, added up over stress sub-runs. Zero unless a
+    /// global timeout is set.
+    pub timeout_excluded: Duration,
 }
 
 impl SchedulingSummary {

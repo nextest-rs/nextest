@@ -250,6 +250,13 @@ impl<'a> ExecutorContext<'a> {
 
         let (req_rx_tx, req_rx_rx) = oneshot::channel();
 
+        // nextest's own scheduler caps a test's threads at the test threads.
+        let threads = settings
+            .threads_required()
+            .compute(self.test_threads)
+            .min(self.test_threads)
+            .max(1);
+
         let slot_assignment = TestSlotAssignment {
             global_slot: cx.global_slot(),
             group_slot: cx.group_slot(),
@@ -293,7 +300,7 @@ impl<'a> ExecutorContext<'a> {
                     Duration::ZERO,
                 );
                 match self
-                    .admit_before_start(scheduling, &packet, &settings, &resp_tx)
+                    .admit_before_start(scheduling, &packet, threads, &resp_tx)
                     .await
                 {
                     Some(admission) => Some(admission),
@@ -309,6 +316,7 @@ impl<'a> ExecutorContext<'a> {
         _ = resp_tx.send(ExecutorEvent::Started {
             stress_index,
             test_instance: test.instance,
+            threads,
             slot_assignment: slot_assignment.clone(),
             command_line: command_line.clone(),
             req_rx_tx,
@@ -479,15 +487,9 @@ impl<'a> ExecutorContext<'a> {
         &self,
         scheduling: &'s LoadAwareScheduling,
         packet: &TestPacket<'a>,
-        settings: &TestSettings<'a>,
+        weight: usize,
         resp_tx: &UnboundedSender<ExecutorEvent<'a>>,
     ) -> Option<TestAdmission<'s>> {
-        // nextest's own scheduler caps a test's weight at the test threads
-        // too.
-        let weight = settings
-            .threads_required()
-            .compute(self.test_threads)
-            .min(self.test_threads);
         let admitted = |guard| TestAdmission {
             scheduling,
             weight,
@@ -505,6 +507,7 @@ impl<'a> ExecutorContext<'a> {
         _ = resp_tx.send(ExecutorEvent::WaitingForAdmission {
             stress_index: packet.stress_index,
             test_instance: packet.test_instance,
+            threads: weight,
             req_rx_tx,
         });
         // The receiver is dropped if the run is already cancelled.

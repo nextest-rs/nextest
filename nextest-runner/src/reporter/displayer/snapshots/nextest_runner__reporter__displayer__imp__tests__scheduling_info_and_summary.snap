@@ -21,7 +21,7 @@ info: missing 1 response
      Summary [   2.000s] 4/10 tests run: 4 passed, 0 skipped
         Note 1 outstanding test not seen during this rerun:
              ... and 1 more test
-  Scheduling 7 tests waited 12.345s in total (longest 2.100s); capacity 4-14 test threads; up to 3 runs; not shared with runs of an incompatible nextest version
+  Scheduling 7 tests waited 12.345s in total (longest 2.100s); capacity 4-14 test threads; up to 3 runs; the global timeout did not count 3.456s; not shared with runs of an incompatible nextest version
 warning: 6/10 tests were not run
 ────────────
      Summary [   2.000s] 4/10 tests run: 4 passed, 0 skipped

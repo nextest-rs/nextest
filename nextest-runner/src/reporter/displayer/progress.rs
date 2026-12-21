@@ -1203,6 +1203,8 @@ mod tests {
             ),
         ] {
             let progress = SchedulingProgress {
+                timeout_excluded: Default::default(),
+                timeout_stalled: false,
                 waiting: 2,
                 snapshot,
             };
@@ -1255,6 +1257,8 @@ mod tests {
         state.update_progress_bar(
             &event(TestEventKind::SchedulingUpdated {
                 progress: SchedulingProgress {
+                    timeout_excluded: Default::default(),
+                    timeout_stalled: false,
                     waiting: 2,
                     snapshot: SchedulingSnapshot::default(),
                 },
@@ -1343,6 +1347,8 @@ mod tests {
         };
         let scheduling_updated = |waiting| TestEventKind::SchedulingUpdated {
             progress: SchedulingProgress {
+                timeout_excluded: Default::default(),
+                timeout_stalled: false,
                 waiting,
                 snapshot: SchedulingSnapshot::default(),
             },

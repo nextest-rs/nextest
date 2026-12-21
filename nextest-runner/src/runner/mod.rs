@@ -12,6 +12,7 @@
 
 mod dispatcher;
 mod executor;
+mod global_timeout;
 mod imp;
 mod internal_events;
 mod load_aware_scheduling;

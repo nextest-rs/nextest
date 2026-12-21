@@ -78,6 +78,8 @@ pub(super) enum ExecutorEvent<'a> {
     WaitingForAdmission {
         stress_index: Option<StressIndex>,
         test_instance: TestInstance<'a>,
+        // The test threads the test needs.
+        threads: usize,
         // See the note in the `Started` variant. The dispatcher drops its end
         // of the channel to end the unit while it waits.
         req_rx_tx: oneshot::Sender<UnboundedReceiver<RunUnitRequest<'a>>>,
@@ -85,6 +87,8 @@ pub(super) enum ExecutorEvent<'a> {
     Started {
         stress_index: Option<StressIndex>,
         test_instance: TestInstance<'a>,
+        // The test threads the test needs.
+        threads: usize,
         slot_assignment: TestSlotAssignment,
         command_line: Vec<String>,
         // The channel over which to return the unit request.

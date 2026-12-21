@@ -138,6 +138,8 @@ global-timeout = "2h"
 
 When a global timeout occurs, nextest follows the procedure in [_How nextest terminates tests_](#how-nextest-terminates-tests) above.
 
+With [load-aware scheduling](load-aware-scheduling.md), the time that tests wait for room counts toward the global timeout only in part, so a run can take longer than the global timeout: see [_The global timeout_](load-aware-scheduling.md#the-global-timeout).
+
 This is an alternative to the [Unix `timeout` command](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/timeout.html) that also works on Windows.
 
 ## Per-test settings

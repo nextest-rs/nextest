@@ -1595,6 +1595,24 @@ impl<'a> DisplayReporterImpl<'a> {
                 count.style(self.styles.count)
             )?;
         }
+        if cancel_reason == Some(CancelReason::GlobalTimeout)
+            && let Some(progress) = &self.scheduling
+        {
+            if progress.timeout_stalled {
+                write!(
+                    writer,
+                    " (tests waited for load-aware scheduling and none ran \
+                     for the whole global timeout)",
+                )?;
+            } else if !progress.timeout_excluded.is_zero() {
+                write!(
+                    writer,
+                    " (the global timeout did not count {:.3}s of the run's time, \
+                     while tests waited for load-aware scheduling)",
+                    progress.timeout_excluded.as_secs_f64(),
+                )?;
+            }
+        }
         writeln!(writer)
     }
 
@@ -2266,6 +2284,13 @@ impl<'a> DisplayReporterImpl<'a> {
                 plural::test_threads_str(*capacity.end()),
                 summary.max_runs.style(self.styles.count),
                 plural::runs_str(summary.max_runs),
+            )?;
+        }
+        if !summary.timeout_excluded.is_zero() {
+            write!(
+                writer,
+                "; the global timeout did not count {:.3}s",
+                summary.timeout_excluded.as_secs_f64(),
             )?;
         }
         if summary.saw_incompatible {
@@ -4395,6 +4420,8 @@ mod tests {
                 for waiting in [1, 2] {
                     write(TestEventKind::SchedulingUpdated {
                         progress: SchedulingProgress {
+                            timeout_excluded: Default::default(),
+                            timeout_stalled: false,
                             waiting,
                             snapshot: snapshot.clone(),
                         },
@@ -4436,6 +4463,7 @@ mod tests {
 
                 for summary in [
                     SchedulingSummary {
+                        timeout_excluded: Duration::from_millis(3456),
                         waited: 7,
                         total_wait: Duration::from_millis(12345),
                         longest_wait: Duration::from_millis(2100),
@@ -4915,6 +4943,72 @@ mod tests {
             _ => unreachable!("test only covers these levels"),
         };
         insta::assert_snapshot!(format!("test_slow_status_level_{label}"), out);
+    }
+
+    #[test]
+    fn global_timeout_cancel_line_names_the_wait_not_counted() {
+        let mut out = String::new();
+        with_reporter(
+            |mut reporter| {
+                let mut write = |kind| {
+                    reporter
+                        .write_event(&TestEvent {
+                            timestamp: local_now(),
+                            elapsed: Duration::ZERO,
+                            kind,
+                        })
+                        .unwrap();
+                };
+                write(TestEventKind::SchedulingUpdated {
+                    progress: SchedulingProgress {
+                        waiting: 2,
+                        snapshot: SchedulingSnapshot::default(),
+                        timeout_excluded: Duration::from_millis(12500),
+                        timeout_stalled: false,
+                    },
+                });
+                for cancel_reason in [CancelReason::GlobalTimeout, CancelReason::TestFailure] {
+                    write(TestEventKind::RunBeginCancel {
+                        setup_scripts_running: 0,
+                        current_stats: RunStats {
+                            cancel_reason: Some(cancel_reason),
+                            ..RunStats::default()
+                        },
+                        running: 1,
+                    });
+                }
+                write(TestEventKind::SchedulingUpdated {
+                    progress: SchedulingProgress {
+                        waiting: 2,
+                        snapshot: SchedulingSnapshot::default(),
+                        timeout_excluded: Duration::from_secs(60),
+                        timeout_stalled: true,
+                    },
+                });
+                write(TestEventKind::RunBeginCancel {
+                    setup_scripts_running: 0,
+                    current_stats: RunStats {
+                        cancel_reason: Some(CancelReason::GlobalTimeout),
+                        ..RunStats::default()
+                    },
+                    running: 0,
+                });
+            },
+            &mut out,
+        );
+        let lines: Vec<_> = out.lines().map(str::trim).collect();
+        assert_eq!(
+            lines,
+            [
+                "Cancelling due to global timeout: 1 test still running \
+                 (the global timeout did not count 12.500s of the run's time, \
+                 while tests waited for load-aware scheduling)",
+                "Cancelling due to test failure: 1 test still running",
+                "Cancelling due to global timeout \
+                 (tests waited for load-aware scheduling and none ran for the whole global timeout)",
+            ],
+            "only a global timeout names the wait it did not count"
+        );
     }
 
     #[test]
