@@ -7,22 +7,30 @@
 //! receives events from the executor and from other inputs (e.g. signal and
 //! input handling), and sends events to the reporter.
 
-use super::{RunUnitRequest, RunnerTaskState, ShutdownRequest};
+use super::{
+    RunUnitRequest, RunnerTaskState, ShutdownRequest,
+    global_timeout::{GlobalTimeoutClock, InFlight},
+};
 use crate::{
     config::{
         elements::{FlakyResult, MaxFail, TerminateMode},
         scripts::{ScriptId, SetupScriptConfig},
     },
+    errors::LoadAwareSchedulingError,
     input::{InputEvent, InputHandler},
     list::{OwnedTestInstanceId, TestInstance, TestInstanceId, TestInstanceIdKey, TestList},
     output_spec::LiveSpec,
     reporter::events::{
         CancelReason, ChildExecutionOutputDescription, ExecuteStatus, ExecutionResultDescription,
         ExecutionStatuses, FailureDescription, FinalRunStats, InfoResponse, ReporterEvent,
-        RunFinishedStats, RunOutcome, RunStats, StressFinalRunStats, StressIndex, StressProgress,
-        StressRunStats, TestEvent, TestEventKind, TestsNotSeen,
+        RunFinishedStats, RunOutcome, RunStats, SchedulingProgress, SchedulingSummary,
+        StressFinalRunStats, StressIndex, StressProgress, StressRunStats, TestEvent, TestEventKind,
+        TestsNotSeen,
     },
-    runner::{ExecutorEvent, RunUnitQuery, SignalRequest, StressCondition, StressCount},
+    runner::{
+        ExecutorEvent, RunUnitQuery, SchedulingSnapshot, SignalRequest, StressCondition,
+        StressCount,
+    },
     signal::{
         JobControlEvent, ShutdownEvent, ShutdownSignalEvent, SignalEvent, SignalHandler,
         SignalInfoEvent,
@@ -34,15 +42,21 @@ use debug_ignore::DebugIgnore;
 use futures::future::{Fuse, FusedFuture};
 use iddqd::{IdOrdItem, IdOrdMap, id_upcast};
 use quick_junit::ReportUuid;
-use std::{collections::BTreeSet, env, mem, pin::Pin, time::Duration};
+use std::{
+    collections::{BTreeSet, HashSet},
+    env, future, mem,
+    pin::Pin,
+    time::Duration,
+};
 use tokio::{
     sync::{
         mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
         oneshot,
+        watch::{self, error::RecvError},
     },
     time::MissedTickBehavior,
 };
-use tracing::debug;
+use tracing::{debug, error};
 
 /// Context for the dispatcher.
 ///
@@ -59,8 +73,16 @@ pub(super) struct DispatcherContext<'a, F> {
     run_stats: RunStats,
     max_fail: MaxFail,
     global_timeout: Duration,
+    // The global timeout's clock, if load-aware scheduling is enabled and a
+    // global timeout is set: tests that wait for load-aware scheduling don't
+    // count against it.
+    global_timeout_clock: Option<GlobalTimeoutClock>,
     running_setup_script: Option<ContextSetupScript<'a>>,
     running_tests: IdOrdMap<ContextTestInstance<'a>>,
+    // Tests waiting for load-aware scheduling before they start. These are
+    // not counted as running.
+    waiting_tests: IdOrdMap<WaitingTestInstance<'a>>,
+    scheduling: Option<DispatcherSchedulingContext<'a>>,
     signal_count: Option<SignalCount>,
     stress_cx: DispatcherStressContext,
     tick_interval: Duration,
@@ -84,6 +106,7 @@ where
         global_timeout: Duration,
         stress_condition: Option<StressCondition>,
         expected_outstanding: Option<BTreeSet<OwnedTestInstanceId>>,
+        scheduling: Option<watch::Receiver<SchedulingSnapshot>>,
     ) -> Self {
         // Tick every 50ms by default.
         let tick_interval_ms = env::var("NEXTEST_PROGRESS_TICK_INTERVAL_MS")
@@ -102,8 +125,15 @@ where
             },
             max_fail,
             global_timeout,
+            global_timeout_clock: None,
             running_setup_script: None,
             running_tests: IdOrdMap::new(),
+            waiting_tests: IdOrdMap::new(),
+            scheduling: scheduling.map(|snapshots| DispatcherSchedulingContext {
+                snapshots,
+                waited: HashSet::new(),
+                summary: SchedulingSummary::default(),
+            }),
             signal_count: None,
             stress_cx: DispatcherStressContext::new(stress_condition),
             tick_interval: Duration::from_millis(tick_interval_ms),
@@ -129,17 +159,28 @@ where
     ) -> RunnerTaskState {
         let mut signals_done = false;
         let mut inputs_done = false;
+        let mut scheduling_done = false;
         // For stress tests, this function is called for each sub-run -- in
         // other words, we reinitialize the global timeout for each sub-run.
         let mut global_timeout_sleep =
             std::pin::pin!(crate::time::pausable_sleep(self.global_timeout));
         let mut global_timeout_fired = false;
+        self.global_timeout_clock = (self.scheduling.is_some()
+            && GlobalTimeoutClock::is_set(self.global_timeout))
+        .then(|| GlobalTimeoutClock::new(self.global_timeout, self.stopwatch.snapshot().active));
 
         // This is the interval at which tick events are sent to the reporter.
         let mut tick_interval = tokio::time::interval(self.tick_interval);
         tick_interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
         loop {
+            // Tests that started, finished or began or ended a wait for
+            // load-aware scheduling change how fast the global timeout's clock
+            // runs.
+            if let Some(remaining) = self.update_global_timeout_clock() {
+                global_timeout_sleep.as_mut().reset(remaining);
+            }
+
             let internal_event = tokio::select! {
                 _ = &mut global_timeout_sleep, if !global_timeout_fired => {
                     global_timeout_fired = true;
@@ -166,6 +207,17 @@ where
                         }
                     }
                 },
+                res = scheduling_changed(&mut self.scheduling), if !scheduling_done => {
+                    match res {
+                        Ok(()) => InternalEvent::SchedulingChanged,
+                        Err(_) => {
+                            // Load-aware scheduling stopped during the run,
+                            // which only happens if its thread panicked.
+                            scheduling_done = true;
+                            InternalEvent::SchedulingStopped
+                        }
+                    }
+                }
                 internal_event = input_handler.recv(), if !inputs_done => {
                     match internal_event {
                         Some(event) => InternalEvent::Input(event),
@@ -289,6 +341,12 @@ where
                             // A test failure has caused cancellation to begin.
                             self.broadcast_request(RunUnitRequest::OtherCancel);
                         }
+                        CancelEvent::LoadAwareSchedulingFailure => {
+                            // Load-aware scheduling failed. The running tests
+                            // were admitted within the run's share, so they
+                            // finish, but no more start.
+                            self.broadcast_request(RunUnitRequest::OtherCancel);
+                        }
                         CancelEvent::GlobalTimeout => {
                             // The global timeout has expired, causing cancellation to begin.
                             self.broadcast_request(RunUnitRequest::Signal(
@@ -345,7 +403,8 @@ where
             profile_name: self.profile_name.clone(),
             cli_args: self.cli_args.clone(),
             stress_condition: self.stress_cx.condition(),
-        })
+        });
+        self.scheduling_updated();
     }
 
     pub(super) fn stress_sub_run_started(&mut self, progress: StressProgress) {
@@ -482,6 +541,33 @@ where
             InternalEvent::Tick => {
                 (self.callback)(ReporterEvent::Tick);
                 HandleEventResponse::None
+            }
+            InternalEvent::SchedulingChanged => {
+                self.scheduling_updated();
+                let failed = self
+                    .scheduling
+                    .as_ref()
+                    .is_some_and(|scheduling| scheduling.snapshots.borrow().failed);
+                if failed {
+                    self.begin_cancel(
+                        CancelReason::LoadAwareSchedulingFailure,
+                        CancelEvent::LoadAwareSchedulingFailure,
+                    )
+                } else {
+                    HandleEventResponse::None
+                }
+            }
+            InternalEvent::SchedulingStopped => {
+                // Tests that wait for admission would wait forever, and running
+                // more tests unthrottled could oversubscribe the machine.
+                error!(
+                    "load-aware scheduling stopped unexpectedly: cancelling the run ({})",
+                    LoadAwareSchedulingError::DISABLE_HINT
+                );
+                self.begin_cancel(
+                    CancelReason::LoadAwareSchedulingFailure,
+                    CancelEvent::LoadAwareSchedulingFailure,
+                )
             }
             InternalEvent::Executor(ExecutorEvent::SetupScriptStarted {
                 stress_index,
@@ -620,9 +706,37 @@ where
                     HandleEventResponse::None
                 }
             }
+            InternalEvent::Executor(ExecutorEvent::WaitingForAdmission {
+                stress_index,
+                test_instance,
+                threads,
+                req_rx_tx,
+            }) => {
+                if self.run_stats.cancel_reason.is_some() {
+                    // The run has been cancelled: dropping req_rx_tx ends the
+                    // unit, as for Started below.
+                    return HandleEventResponse::None;
+                }
+
+                let (req_tx, req_rx) = unbounded_channel();
+                if req_rx_tx.send(req_rx).is_err() {
+                    // The test task died?
+                    debug!(test = ?test_instance.id(), "test task died, ignoring");
+                    return HandleEventResponse::None;
+                }
+                self.new_waiting_test(test_instance, req_tx, threads);
+                self.basic_callback(TestEventKind::TestWaiting {
+                    stress_index,
+                    test_instance: test_instance.id(),
+                    running: self.running(),
+                });
+                self.scheduling_updated();
+                HandleEventResponse::None
+            }
             InternalEvent::Executor(ExecutorEvent::Started {
                 stress_index,
                 test_instance,
+                threads,
                 slot_assignment,
                 command_line,
                 req_rx_tx,
@@ -633,6 +747,11 @@ where
                     return HandleEventResponse::None;
                 }
 
+                // A test that waited for load-aware scheduling stops waiting:
+                // dropping its request channel is fine, since the executor
+                // already dropped the other end.
+                let waited = self.finish_waiting_test(test_instance.id());
+
                 let (req_tx, req_rx) = unbounded_channel();
 
                 // Write the status line before unblocking the executor. The
@@ -641,7 +760,7 @@ where
                 // inherits stderr. Writing the status line first prevents
                 // interleaving between the status line and the child's output.
                 //
-                // Use len() + 1 because new_test hasn't been called yet (it
+                // Use running() + 1 because new_test hasn't been called yet (it
                 // must happen after the successful send to avoid orphaned
                 // state on failure).
                 self.basic_callback(TestEventKind::TestStarted {
@@ -649,7 +768,7 @@ where
                     test_instance: test_instance.id(),
                     slot_assignment,
                     current_stats: self.run_stats,
-                    running: self.running_tests.len() + 1,
+                    running: self.running() + 1,
                     command_line,
                 });
 
@@ -661,7 +780,10 @@ where
                         return HandleEventResponse::None;
                     }
                 }
-                self.new_test(test_instance, req_tx, flaky_result);
+                self.new_test(test_instance, req_tx, flaky_result, threads);
+                if waited {
+                    self.scheduling_updated();
+                }
                 HandleEventResponse::None
             }
             InternalEvent::Executor(ExecutorEvent::Slow {
@@ -711,8 +833,35 @@ where
                     failure_output,
                     run_status,
                     delay_before_next_attempt,
-                    running: self.running_tests.len(),
+                    running: self.running(),
                 })
+            }
+            InternalEvent::Executor(ExecutorEvent::WaitingForReadmission {
+                stress_index,
+                test_instance,
+            }) => {
+                if self.run_stats.cancel_reason.is_some() {
+                    // A cancelled run starts no retry. The unit may have
+                    // missed the cancellation while its attempt ran, so end
+                    // its wait by dropping its channel: it exits without a
+                    // Finished event, so stop tracking it here, as for
+                    // RetryStarted.
+                    self.running_tests.remove(test_instance.id());
+                    return HandleEventResponse::None;
+                }
+
+                let now = self.stopwatch.snapshot().active;
+                self.running_tests
+                    .get_mut(test_instance.id())
+                    .expect("existing test instance expected but not found")
+                    .start_waiting(now);
+                self.basic_callback(TestEventKind::TestWaiting {
+                    stress_index,
+                    test_instance: test_instance.id(),
+                    running: self.running(),
+                });
+                self.scheduling_updated();
+                HandleEventResponse::None
             }
             InternalEvent::Executor(ExecutorEvent::RetryStarted {
                 stress_index,
@@ -730,6 +879,12 @@ where
                     return HandleEventResponse::None;
                 }
 
+                let waited = self.finish_readmission(test_instance.id());
+                let now = self.stopwatch.snapshot().active;
+                if let Some(mut test) = self.running_tests.get_mut(test_instance.id()) {
+                    test.attempt_started = Some(now);
+                }
+
                 // Write the status line before unblocking the executor (same
                 // reasoning as the Started case above).
                 self.basic_callback(TestEventKind::TestRetryStarted {
@@ -737,7 +892,7 @@ where
                     test_instance: test_instance.id(),
                     slot_assignment,
                     retry_data,
-                    running: self.running_tests.len(),
+                    running: self.running(),
                     command_line,
                 });
 
@@ -747,6 +902,9 @@ where
                         // The test task died?
                         debug!(test = ?test_instance.id(), "test task died, ignoring");
                     }
+                }
+                if waited {
+                    self.scheduling_updated();
                 }
                 HandleEventResponse::None
             }
@@ -824,6 +982,12 @@ where
             }
             InternalEvent::Signal(event) => self.handle_signal_event(event),
             InternalEvent::GlobalTimeout => {
+                // Report the time that the global timeout did not count, up to
+                // now, before the cancellation.
+                if self.global_timeout_clock.is_some() {
+                    self.update_global_timeout_clock();
+                    self.scheduling_updated();
+                }
                 self.begin_cancel(CancelReason::GlobalTimeout, CancelEvent::GlobalTimeout)
             }
             InternalEvent::Input(InputEvent::Info) => {
@@ -876,21 +1040,179 @@ where
         instance: TestInstance<'a>,
         req_tx: UnboundedSender<RunUnitRequest<'a>>,
         flaky_result: FlakyResult,
+        threads: usize,
     ) {
         // Track this test as seen for rerun tracking.
         self.rerun_cx.mark_seen(instance.id());
 
+        let attempt_started = Some(self.stopwatch.snapshot().active);
         if let Err(error) = self.running_tests.insert_unique(ContextTestInstance {
             instance,
             past_attempts: Vec::new(),
             req_tx,
             flaky_result,
+            waiting_since: None,
+            threads,
+            attempt_started,
         }) {
             panic!(
                 "new test instance expected, but already exists: {:?}",
                 error.duplicates()
             );
         }
+    }
+
+    fn new_waiting_test(
+        &mut self,
+        instance: TestInstance<'a>,
+        req_tx: UnboundedSender<RunUnitRequest<'a>>,
+        threads: usize,
+    ) {
+        if let Err(error) = self.waiting_tests.insert_unique(WaitingTestInstance {
+            instance,
+            req_tx,
+            waiting_since: self.stopwatch.snapshot().active,
+            threads,
+        }) {
+            panic!(
+                "new waiting test instance expected, but already exists: {:?}",
+                error.duplicates()
+            );
+        }
+    }
+
+    /// Stops tracking a test that may have waited to start, and returns
+    /// whether it did.
+    fn finish_waiting_test(&mut self, key: TestInstanceId<'a>) -> bool {
+        let Some(waiting) = self.waiting_tests.remove(key) else {
+            return false;
+        };
+        self.record_wait(key, waiting.waiting_since);
+        true
+    }
+
+    /// Ends the wait of a started test to be admitted again before a retry,
+    /// and returns whether it waited.
+    fn finish_readmission(&mut self, key: TestInstanceId<'a>) -> bool {
+        let Some(waiting_since) = self
+            .running_tests
+            .get_mut(key)
+            .expect("existing test instance expected but not found")
+            .finish_waiting()
+        else {
+            return false;
+        };
+        self.record_wait(key, waiting_since);
+        true
+    }
+
+    /// Ends the waits of all tests, those that wait to start and the retries
+    /// that wait to be admitted again, by dropping their request channels.
+    ///
+    /// This is for a cancelled run, which starts no new units or retries: the
+    /// tests' late Started and RetryStarted events would be dropped anyway.
+    /// So these tests end without a result, and are no longer tracked.
+    fn end_waiting_tests(&mut self) {
+        let mut waits: Vec<_> = mem::take(&mut self.waiting_tests)
+            .iter()
+            .map(|waiting| (waiting.instance.id(), waiting.waiting_since))
+            .collect();
+        self.running_tests.retain(|mut test| {
+            let key = test.instance.id();
+            match test.finish_waiting() {
+                Some(waiting_since) => {
+                    waits.push((key, waiting_since));
+                    false
+                }
+                None => true,
+            }
+        });
+        if waits.is_empty() {
+            return;
+        }
+        for (key, waiting_since) in waits {
+            self.record_wait(key, waiting_since);
+        }
+        self.scheduling_updated();
+    }
+
+    /// Records a wait of the test `key` that began `waiting_since` into the
+    /// run and ends now.
+    fn record_wait(&mut self, key: TestInstanceId<'a>, waiting_since: Duration) {
+        let wait = self
+            .stopwatch
+            .snapshot()
+            .active
+            .saturating_sub(waiting_since);
+        if let Some(scheduling) = &mut self.scheduling {
+            // A test can wait before it starts, before each retry, and in
+            // each sub-run of a stress run, but the summary counts it once.
+            let first_wait = scheduling.waited.insert(key);
+            scheduling.summary.on_wait(wait, first_wait);
+        }
+    }
+
+    /// Brings the global timeout's clock, if there is one, up to date with the
+    /// tests in flight, and returns the time until the global timeout fires if
+    /// that changed.
+    fn update_global_timeout_clock(&mut self) -> Option<Duration> {
+        self.global_timeout_clock.as_ref()?;
+        // While nextest is stopped, and until it handles the continuation, the
+        // stopwatch's time includes the stop: the clock catches up once the
+        // stopwatch resumed, since it compares against the tests it saw last.
+        if self.stopwatch.is_paused() {
+            return None;
+        }
+        let threads = |threads: usize| u64::try_from(threads).unwrap_or(u64::MAX);
+        let mut in_flight = InFlight::default();
+        for test in &self.running_tests {
+            if test.is_waiting() {
+                in_flight.waiting = in_flight.waiting.saturating_add(threads(test.threads));
+                continue;
+            }
+            // A test in the delay before a retry counts as running.
+            in_flight.running = in_flight.running.saturating_add(threads(test.threads));
+            if let Some(started) = test.attempt_started {
+                in_flight.oldest_attempt = Some(
+                    in_flight
+                        .oldest_attempt
+                        .map_or(started, |oldest| oldest.min(started)),
+                );
+            }
+        }
+        for test in &self.waiting_tests {
+            in_flight.waiting = in_flight.waiting.saturating_add(threads(test.threads));
+        }
+        let now = self.stopwatch.snapshot().active;
+        let clock = self.global_timeout_clock.as_mut()?;
+        let (excluded, remaining) = clock.update(now, in_flight);
+        if let Some(scheduling) = &mut self.scheduling {
+            scheduling.summary.timeout_excluded += excluded;
+        }
+        remaining
+    }
+
+    /// Reports the state of load-aware scheduling, if it is enabled, with the
+    /// latest snapshot.
+    fn scheduling_updated(&mut self) {
+        let Some(scheduling) = &mut self.scheduling else {
+            return;
+        };
+        let snapshot = scheduling.snapshots.borrow_and_update().clone();
+        scheduling.summary.on_snapshot(&snapshot);
+        let progress = SchedulingProgress {
+            waiting: self.waiting(),
+            snapshot,
+            timeout_excluded: self
+                .global_timeout_clock
+                .as_ref()
+                .map_or(Duration::ZERO, GlobalTimeoutClock::excluded),
+            timeout_stalled: self
+                .global_timeout_clock
+                .as_ref()
+                .is_some_and(|clock| clock.stalled_out(self.stopwatch.snapshot().active)),
+        };
+        self.basic_callback(TestEventKind::SchedulingUpdated { progress });
     }
 
     /// Records a failed attempt that will be retried against a running test.
@@ -929,8 +1251,19 @@ where
         }
     }
 
+    /// Returns the number of tests that run, not counting the retries that
+    /// wait to be admitted again.
     fn running(&self) -> usize {
-        self.running_tests.len()
+        self.running_tests
+            .iter()
+            .filter(|test| !test.is_waiting())
+            .count()
+    }
+
+    /// Returns the number of tests that wait to start, or to be admitted again
+    /// before a retry.
+    fn waiting(&self) -> usize {
+        self.waiting_tests.len() + (self.running_tests.len() - self.running())
     }
 
     /// Returns the number of units the request was broadcast to.
@@ -949,17 +1282,10 @@ where
         }
 
         for instance in &self.running_tests {
-            if instance.req_tx.send(req.clone()).is_err() {
-                // The most likely reason for this error is that the test
-                // instance has been marked as closed but we haven't processed
-                // the exit event yet.
-                debug!(
-                    key = ?instance.instance.id(),
-                    "failed to send request to test instance (likely closed)"
-                );
-            } else {
-                count += 1;
-            }
+            count += usize::from(send_to_test(&instance.req_tx, instance.instance, &req));
+        }
+        for instance in &self.waiting_tests {
+            count += usize::from(send_to_test(&instance.req_tx, instance.instance, &req));
         }
 
         count
@@ -1126,6 +1452,7 @@ where
                 current_stats: self.run_stats,
                 running: self.running(),
             });
+            self.end_waiting_tests();
             HandleEventResponse::Cancel(event)
         } else if self.run_stats.cancel_reason < Some(reason) {
             self.run_stats.cancel_reason = Some(reason);
@@ -1134,6 +1461,7 @@ where
                 current_stats: self.run_stats,
                 running: self.running(),
             });
+            self.end_waiting_tests();
             HandleEventResponse::Cancel(event)
         } else {
             HandleEventResponse::None
@@ -1181,6 +1509,15 @@ where
 
         let rerun_cx = mem::replace(&mut self.rerun_cx, DispatcherRerunContext::InitialRun);
         let tests_not_seen = rerun_cx.into_tests_not_seen();
+
+        if let Some(scheduling) = &mut self.scheduling {
+            // The run can end before the latest snapshot was reported.
+            scheduling
+                .summary
+                .on_snapshot(&scheduling.snapshots.borrow_and_update());
+            let summary = scheduling.summary.clone();
+            self.basic_callback(TestEventKind::SchedulingFinished { summary });
+        }
 
         self.basic_callback(TestEventKind::RunFinished {
             start_time: stopwatch_end.start_time,
@@ -1506,6 +1843,14 @@ struct ContextTestInstance<'a> {
     past_attempts: Vec<ExecuteStatus<LiveSpec>>,
     req_tx: UnboundedSender<RunUnitRequest<'a>>,
     flaky_result: FlakyResult,
+    // While the test waits for load-aware scheduling to admit it again before
+    // a retry, how long the run had been going for when it began to wait.
+    waiting_since: Option<Duration>,
+    // The test threads the test needs.
+    threads: usize,
+    // While an attempt of the test runs, how long the run had been going for
+    // when the attempt started.
+    attempt_started: Option<Duration>,
 }
 
 impl<'a> IdOrdItem for ContextTestInstance<'a> {
@@ -1524,6 +1869,24 @@ impl<'a> IdOrdItem for ContextTestInstance<'a> {
 impl ContextTestInstance<'_> {
     fn attempt_failed_will_retry(&mut self, run_status: ExecuteStatus<LiveSpec>) {
         self.past_attempts.push(run_status);
+        self.attempt_started = None;
+    }
+
+    fn is_waiting(&self) -> bool {
+        self.waiting_since.is_some()
+    }
+
+    /// Marks the test as waiting to be admitted again before a retry, since
+    /// `now` into the run.
+    fn start_waiting(&mut self, now: Duration) {
+        debug_assert!(!self.is_waiting(), "the test is not waiting already");
+        self.waiting_since = Some(now);
+    }
+
+    /// Ends the test's wait to be admitted again, if it waits, and returns
+    /// when the wait began.
+    fn finish_waiting(&mut self) -> Option<Duration> {
+        self.waiting_since.take()
     }
 
     fn finish(self, last_run_status: ExecuteStatus<LiveSpec>) -> ExecutionStatuses<LiveSpec> {
@@ -1533,12 +1896,76 @@ impl ContextTestInstance<'_> {
     }
 }
 
+#[derive(Clone, Debug)]
+struct WaitingTestInstance<'a> {
+    instance: TestInstance<'a>,
+    req_tx: UnboundedSender<RunUnitRequest<'a>>,
+    // How long the run had been going for when the test began to wait.
+    waiting_since: Duration,
+    // The test threads the test needs.
+    threads: usize,
+}
+
+impl<'a> IdOrdItem for WaitingTestInstance<'a> {
+    type Key<'k>
+        = TestInstanceId<'a>
+    where
+        Self: 'k;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.instance.id()
+    }
+
+    id_upcast!();
+}
+
+/// The dispatcher's view of load-aware scheduling.
+#[derive(Clone, Debug)]
+struct DispatcherSchedulingContext<'a> {
+    /// The run's scheduling state, updated after each sync with the ledger.
+    snapshots: watch::Receiver<SchedulingSnapshot>,
+    /// The tests that waited so far.
+    waited: HashSet<TestInstanceId<'a>>,
+    summary: SchedulingSummary,
+}
+
+/// Waits until the state of load-aware scheduling changes, forever if it is
+/// not enabled.
+async fn scheduling_changed(
+    scheduling: &mut Option<DispatcherSchedulingContext<'_>>,
+) -> Result<(), RecvError> {
+    match scheduling {
+        Some(scheduling) => scheduling.snapshots.changed().await,
+        None => future::pending().await,
+    }
+}
+
+/// Sends `req` to a test, and returns whether it reached the test.
+fn send_to_test<'a>(
+    req_tx: &UnboundedSender<RunUnitRequest<'a>>,
+    instance: TestInstance<'a>,
+    req: &RunUnitRequest<'a>,
+) -> bool {
+    let sent = req_tx.send(req.clone()).is_ok();
+    if !sent {
+        // The most likely reason for this error is that the test instance has
+        // been marked as closed but we haven't processed the exit event yet.
+        debug!(
+            key = ?instance.id(),
+            "failed to send request to test instance (likely closed)"
+        );
+    }
+    sent
+}
+
 // Almost all events are executor events, which is much larger than the others,
 // so it doesn't make sense to optimize for the rare signal and input events.
 #[expect(clippy::large_enum_variant)]
 #[derive(Debug)]
 enum InternalEvent<'a> {
     Tick,
+    SchedulingChanged,
+    SchedulingStopped,
     Executor(ExecutorEvent<'a>),
     Signal(SignalEvent),
     Input(InputEvent),
@@ -1577,6 +2004,7 @@ enum InfoEvent {
 enum CancelEvent {
     Report,
     TestFailure,
+    LoadAwareSchedulingFailure,
     GlobalTimeout,
     Signal(ShutdownRequest),
 }
@@ -1601,12 +2029,17 @@ mod tests {
     use super::*;
     use crate::{
         cargo_config::EnvironmentMap,
+        config::elements::JunitFlakyFailStatus,
         list::{
-            TestList,
-            test_helpers::{make_test_artifact, simple_build_meta, simple_ecx},
+            RustTestSuite, TestList,
+            test_helpers::{make_test_artifact, make_test_suite, simple_build_meta, simple_ecx},
         },
         reporter::{
-            events::{RetryData, RunFailureStep, RunStatsFailureKind, TestInfoResponse, UnitState},
+            TestOutputDisplay,
+            events::{
+                ChildOutputDescription, RetryData, RunFailureStep, RunStatsFailureKind,
+                TestInfoResponse, UnitState,
+            },
             test_helpers::global_slot_assignment,
         },
         run_mode::NextestRunMode,
@@ -1614,8 +2047,11 @@ mod tests {
         test_output::{ChildExecutionOutput, ChildOutput, ChildSplitOutput},
     };
     use camino::Utf8PathBuf;
-    use nextest_metadata::{RustBinaryId, TestCaseName};
+    use nextest_metadata::{
+        FilterMatch, RustBinaryId, RustTestCaseSummary, RustTestKind, TestCaseName,
+    };
     use std::{num::NonZero, sync::Mutex};
+    use tokio::sync::mpsc::error::TryRecvError;
 
     fn info_test_response<'a>(
         binary_id: &'a RustBinaryId,
@@ -1743,7 +2179,7 @@ mod tests {
         let events = Mutex::new(Vec::new());
         let mut cx = cancel_test_cx(&events);
         let (req_tx, _req_rx) = unbounded_channel();
-        cx.new_test(instance, req_tx, FlakyResult::default());
+        cx.new_test(instance, req_tx, FlakyResult::default(), 1);
         assert_eq!(cx.running(), 1);
 
         // Before cancellation, a retry is accepted and the test stays tracked.
@@ -2099,6 +2535,7 @@ mod tests {
             crate::time::far_future_duration(),
             None, // stress_condition
             None, // expected_outstanding
+            None, // scheduling
         );
 
         cx.disable_signal_3_times_panic = true;
@@ -2506,6 +2943,683 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_scheduling_summary_includes_the_latest_snapshot() {
+        let fixture = SchedulingFixture::new();
+        let (publisher, snapshots) = fixture.snapshots();
+        let events = Mutex::new(Vec::new());
+        let mut cx = scheduling_test_cx(&events, snapshots);
+
+        // The run ends before the dispatcher reports the latest snapshot.
+        publisher.send_modify(|snapshot| {
+            snapshot.capacity = 10;
+            snapshot.runs = 3;
+        });
+        _ = cx.run_finished();
+        assert_eq!(
+            take_event_summaries(&events),
+            ["0 tests waited, capacity 10..=10, up to 3 runs", "finished"],
+        );
+    }
+
+    #[test]
+    fn a_scheduling_failure_cancels_the_run() {
+        let fixture = SchedulingFixture::new();
+        let [first, _] = fixture.instances();
+        let (publisher, snapshots) = fixture.snapshots();
+        let events = Mutex::new(Vec::new());
+        let mut cx = scheduling_test_cx(&events, snapshots);
+        let mut first_rx = send_waiting(&mut cx, first);
+        take_event_summaries(&events);
+
+        publisher.send_modify(|snapshot| snapshot.runs = 2);
+        assert_eq!(
+            cx.handle_event(InternalEvent::SchedulingChanged),
+            HandleEventResponse::None,
+            "a sync does not cancel the run",
+        );
+        publisher.send_modify(|snapshot| snapshot.failed = true);
+        assert_eq!(
+            cx.handle_event(InternalEvent::SchedulingChanged),
+            HandleEventResponse::Cancel(CancelEvent::LoadAwareSchedulingFailure),
+        );
+        assert_eq!(
+            cx.run_stats.cancel_reason,
+            Some(CancelReason::LoadAwareSchedulingFailure)
+        );
+        assert_eq!(
+            first_rx.try_recv().unwrap_err(),
+            TryRecvError::Disconnected,
+            "the waiting test ends",
+        );
+    }
+
+    #[test]
+    fn a_scheduling_thread_that_stopped_cancels_the_run() {
+        let fixture = SchedulingFixture::new();
+        let (_publisher, snapshots) = fixture.snapshots();
+        let events = Mutex::new(Vec::new());
+        let mut cx = scheduling_test_cx(&events, snapshots);
+        assert_eq!(
+            cx.handle_event(InternalEvent::SchedulingStopped),
+            HandleEventResponse::Cancel(CancelEvent::LoadAwareSchedulingFailure),
+        );
+        assert_eq!(
+            cx.run_stats.cancel_reason,
+            Some(CancelReason::LoadAwareSchedulingFailure)
+        );
+    }
+
+    #[test]
+    fn waiting_tests_are_tracked_apart_from_running_tests() {
+        let fixture = SchedulingFixture::new();
+        let [first, second] = fixture.instances();
+        let (_publisher, snapshots) = fixture.snapshots();
+        let events = Mutex::new(Vec::new());
+        let mut cx = scheduling_test_cx(&events, snapshots);
+
+        let _first_rx = send_waiting(&mut cx, first);
+        let mut second_rx = send_waiting(&mut cx, second);
+        assert_eq!(
+            take_event_summaries(&events),
+            [
+                "first waits, 0 running",
+                "1 waiting",
+                "second waits, 0 running",
+                "2 waiting"
+            ],
+            "each waiting test is reported, with the number of waiting tests",
+        );
+
+        let (info_tx, _info_rx) = unbounded_channel();
+        assert_eq!(
+            cx.broadcast_request(RunUnitRequest::Query(RunUnitQuery::GetInfo(info_tx))),
+            2,
+            "requests reach the waiting tests"
+        );
+
+        let _first_rx = send_started(&mut cx, first);
+        assert_eq!(
+            take_event_summaries(&events),
+            ["first started, 1 running", "1 waiting"],
+            "a test that waited moves from waiting to running",
+        );
+
+        let response = cx.handle_event(InternalEvent::ReportCancel);
+        assert_eq!(response, HandleEventResponse::Cancel(CancelEvent::Report));
+        assert_eq!(
+            take_event_summaries(&events),
+            ["cancelled, 1 running", "0 waiting"],
+            "a cancellation ends the waiting tests",
+        );
+        assert!(
+            matches!(
+                second_rx.try_recv(),
+                Ok(RunUnitRequest::Query(RunUnitQuery::GetInfo(_)))
+            ),
+            "the earlier query is still delivered",
+        );
+        assert_eq!(
+            second_rx.try_recv().unwrap_err(),
+            TryRecvError::Disconnected,
+            "the dispatcher ends a waiting test by dropping its channel",
+        );
+
+        let (req_rx_tx, mut req_rx_rx) = oneshot::channel();
+        let response = cx.handle_event(InternalEvent::Executor(
+            ExecutorEvent::WaitingForAdmission {
+                threads: 1,
+                stress_index: None,
+                test_instance: second,
+                req_rx_tx,
+            },
+        ));
+        assert_eq!(response, HandleEventResponse::None);
+        assert!(
+            req_rx_rx.try_recv().is_err(),
+            "a cancelled run lets no test wait"
+        );
+
+        _ = cx.run_finished();
+        assert_eq!(
+            take_event_summaries(&events),
+            ["2 tests waited, capacity 8..=8, up to 2 runs", "finished"],
+            "the summary of load-aware scheduling precedes the end of the run",
+        );
+    }
+
+    #[test]
+    fn the_global_timeout_clock_follows_the_threads_in_flight() {
+        let fixture = SchedulingFixture::new();
+        let [first, second] = fixture.instances();
+        let (_publisher, snapshots) = fixture.snapshots();
+        let events = Mutex::new(Vec::new());
+        let mut cx = scheduling_test_cx(&events, snapshots);
+        cx.global_timeout_clock = Some(GlobalTimeoutClock::new(
+            Duration::from_secs(60),
+            cx.stopwatch.snapshot().active,
+        ));
+
+        let _first_rx = send_started(&mut cx, first);
+        let _second_rx = send_waiting(&mut cx, second);
+        assert!(
+            cx.update_global_timeout_clock().is_some(),
+            "the global timeout's deadline moves"
+        );
+        let in_flight = cx
+            .global_timeout_clock
+            .as_ref()
+            .expect("the clock is set")
+            .in_flight_for_test();
+        assert_eq!((in_flight.running, in_flight.waiting), (1, 1));
+        assert!(
+            in_flight.oldest_attempt.is_some(),
+            "the running attempt can cut the run"
+        );
+        assert_eq!(cx.update_global_timeout_clock(), None, "nothing changed");
+        cx.stopwatch.pause();
+        let _second_rx = send_started(&mut cx, second);
+        assert_eq!(
+            cx.update_global_timeout_clock(),
+            None,
+            "while nextest is stopped, the clock does not move"
+        );
+        cx.stopwatch.resume();
+        assert!(
+            cx.update_global_timeout_clock().is_some(),
+            "after the continuation, the clock catches up with the second test's start"
+        );
+        take_event_summaries(&events);
+
+        let response = cx.handle_event(InternalEvent::GlobalTimeout);
+        assert_eq!(
+            response,
+            HandleEventResponse::Cancel(CancelEvent::GlobalTimeout)
+        );
+        assert_eq!(
+            take_event_summaries(&events),
+            ["0 waiting", "cancelled, 2 running"],
+            "the time not counted is reported before the cancellation"
+        );
+        let excluded = cx
+            .global_timeout_clock
+            .as_ref()
+            .expect("the clock is set")
+            .excluded();
+        assert_eq!(
+            cx.scheduling
+                .as_ref()
+                .expect("scheduling is enabled")
+                .summary
+                .timeout_excluded,
+            excluded,
+            "the summary adds up what the clock did not count"
+        );
+    }
+
+    #[test]
+    fn retries_that_wait_are_counted_as_waiting() {
+        let fixture = SchedulingFixture::new();
+        let [first, second] = fixture.instances();
+        let (_publisher, snapshots) = fixture.snapshots();
+        let events = Mutex::new(Vec::new());
+        let mut cx = scheduling_test_cx(&events, snapshots);
+
+        // The first test waits to start, as well as for its retry.
+        let _first_rx = send_waiting(&mut cx, first);
+        let mut first_rx = send_started(&mut cx, first);
+        let mut second_rx = send_started(&mut cx, second);
+        assert_eq!(
+            take_event_summaries(&events),
+            [
+                "first waits, 0 running",
+                "1 waiting",
+                "first started, 1 running",
+                "0 waiting",
+                "second started, 2 running"
+            ],
+        );
+        send_waiting_for_readmission(&mut cx, first);
+        send_waiting_for_readmission(&mut cx, second);
+        assert_eq!(
+            take_event_summaries(&events),
+            [
+                "first waits, 1 running",
+                "1 waiting",
+                "second waits, 0 running",
+                "2 waiting"
+            ],
+            "retries that wait to be admitted again count as waiting, not running",
+        );
+
+        let (info_tx, _info_rx) = unbounded_channel();
+        assert_eq!(
+            cx.broadcast_request(RunUnitRequest::Query(RunUnitQuery::GetInfo(info_tx))),
+            2,
+            "requests reach the retries that wait"
+        );
+
+        send_retry_started(&mut cx, first)
+            .try_recv()
+            .expect("the retry starts");
+        assert_eq!(
+            take_event_summaries(&events),
+            ["first retried, 1 running", "1 waiting"],
+            "a retry that is admitted again runs",
+        );
+
+        let response = cx.handle_event(InternalEvent::ReportCancel);
+        assert_eq!(response, HandleEventResponse::Cancel(CancelEvent::Report));
+        assert_eq!(
+            take_event_summaries(&events),
+            ["cancelled, 1 running", "0 waiting"],
+            "a cancellation ends the waits of retries",
+        );
+        assert!(
+            matches!(
+                second_rx.try_recv(),
+                Ok(RunUnitRequest::Query(RunUnitQuery::GetInfo(_)))
+            ),
+            "the earlier query is still delivered",
+        );
+        assert_eq!(
+            second_rx.try_recv().unwrap_err(),
+            TryRecvError::Disconnected,
+            "the dispatcher ends a retry that waits by dropping its channel",
+        );
+        let response = cx.handle_event(InternalEvent::Input(InputEvent::Enter));
+        assert_eq!(response, HandleEventResponse::None);
+        assert_eq!(
+            take_event_summaries(&events),
+            ["1 running"],
+            "a retry whose wait was ended by the cancellation does not count as \
+             running, since it never runs",
+        );
+        // The first test's retry missed the cancellation while its attempt
+        // ran, and only then begins to wait.
+        send_waiting_for_readmission(&mut cx, first);
+        while first_rx.try_recv().is_ok() {}
+        assert_eq!(
+            first_rx.try_recv().unwrap_err(),
+            TryRecvError::Disconnected,
+            "the dispatcher ends a retry that begins to wait after the cancellation",
+        );
+        assert!(
+            send_retry_started(&mut cx, second).try_recv().is_err(),
+            "a cancelled run starts no retry",
+        );
+
+        _ = cx.run_finished();
+        assert_eq!(
+            take_event_summaries(&events),
+            ["2 tests waited, capacity 8..=8, up to 2 runs", "finished"],
+            "a cancelled run lets no retry wait, and each test that waited is \
+             counted once",
+        );
+    }
+
+    #[test]
+    fn immediate_fail_fast_ends_waiting_tests() {
+        let fixture = SchedulingFixture::new();
+        let [first, second] = fixture.instances();
+        let (_publisher, snapshots) = fixture.snapshots();
+        let events = Mutex::new(Vec::new());
+        let mut cx = scheduling_test_cx(&events, snapshots);
+        cx.max_fail = MaxFail::Count {
+            max_fail: 1,
+            terminate: TerminateMode::Immediate,
+        };
+
+        let _first_rx = send_started(&mut cx, first);
+        let mut second_rx = send_waiting(&mut cx, second);
+        take_event_summaries(&events);
+
+        let response = send_finished(
+            &mut cx,
+            first,
+            ExecutionResultDescription::Fail {
+                failure: FailureDescription::ExitCode { code: 1 },
+                leaked: false,
+            },
+        );
+        let shutdown = ShutdownRequest::Once(ShutdownEvent::TestFailureImmediate);
+        assert_eq!(
+            response,
+            HandleEventResponse::Cancel(CancelEvent::Signal(shutdown)),
+        );
+        assert_eq!(
+            take_event_summaries(&events),
+            [
+                "first finished, 0 running",
+                "cancelled, 0 running",
+                "0 waiting"
+            ],
+            "an immediate fail-fast ends the waiting tests",
+        );
+        assert!(
+            matches!(
+                second_rx.try_recv(),
+                Ok(RunUnitRequest::Signal(SignalRequest::Shutdown(req))) if req == shutdown
+            ),
+            "the shutdown reaches the waiting test",
+        );
+        assert_eq!(
+            second_rx.try_recv().unwrap_err(),
+            TryRecvError::Disconnected,
+            "the dispatcher then ends the waiting test by dropping its channel",
+        );
+    }
+
+    #[test]
+    fn second_signal_leaves_no_test_waiting() {
+        let fixture = SchedulingFixture::new();
+        let [first, second] = fixture.instances();
+        let (_publisher, snapshots) = fixture.snapshots();
+        let events = Mutex::new(Vec::new());
+        let mut cx = scheduling_test_cx(&events, snapshots);
+
+        let _first_rx = send_started(&mut cx, first);
+        send_waiting_for_readmission(&mut cx, first);
+        let mut second_rx = send_waiting(&mut cx, second);
+        take_event_summaries(&events);
+
+        let interrupt = ShutdownEvent::Signal(ShutdownSignalEvent::Interrupt);
+        let response = cx.handle_event(InternalEvent::Signal(SignalEvent::Shutdown(interrupt)));
+        assert_eq!(
+            response,
+            HandleEventResponse::Cancel(CancelEvent::Signal(ShutdownRequest::Once(interrupt))),
+        );
+        assert_eq!(
+            take_event_summaries(&events),
+            ["cancelled, 0 running", "0 waiting"],
+            "the first signal ends the waiting tests",
+        );
+        assert_eq!(
+            second_rx.try_recv().unwrap_err(),
+            TryRecvError::Disconnected,
+            "the dispatcher ends the waiting test by dropping its channel",
+        );
+
+        let response = cx.handle_event(InternalEvent::Signal(SignalEvent::Shutdown(interrupt)));
+        assert_eq!(
+            response,
+            HandleEventResponse::Cancel(CancelEvent::Signal(ShutdownRequest::Twice)),
+        );
+        assert_eq!(
+            take_event_summaries(&events),
+            ["killed, 0 running"],
+            "the second signal kills the running tests, and no test is left \
+             waiting",
+        );
+    }
+
+    #[test]
+    fn a_test_that_waits_in_several_sub_runs_is_counted_once() {
+        let fixture = SchedulingFixture::new();
+        let [first, _] = fixture.instances();
+        let (_publisher, snapshots) = fixture.snapshots();
+        let events = Mutex::new(Vec::new());
+        let mut cx = scheduling_test_cx(&events, snapshots);
+
+        // As in each sub-run of a stress run, the test waits, runs, and
+        // passes.
+        for _ in 0..2 {
+            let _first_rx = send_waiting(&mut cx, first);
+            let _first_rx = send_started(&mut cx, first);
+            let response = send_finished(&mut cx, first, ExecutionResultDescription::Pass);
+            assert_eq!(response, HandleEventResponse::None);
+        }
+        take_event_summaries(&events);
+
+        _ = cx.run_finished();
+        assert_eq!(
+            take_event_summaries(&events),
+            ["1 tests waited, capacity 8..=8, up to 2 runs", "finished"],
+            "a test that waited more than once is counted once",
+        );
+    }
+
+    fn send_finished<'a, F>(
+        cx: &mut DispatcherContext<'a, F>,
+        test_instance: TestInstance<'a>,
+        result: ExecutionResultDescription,
+    ) -> HandleEventResponse
+    where
+        F: FnMut(ReporterEvent<'a>) + Send,
+    {
+        cx.handle_event(InternalEvent::Executor(ExecutorEvent::Finished {
+            stress_index: None,
+            test_instance,
+            success_output: TestOutputDisplay::Never,
+            failure_output: TestOutputDisplay::Never,
+            junit_store_success_output: false,
+            junit_store_failure_output: false,
+            junit_flaky_fail_status: JunitFlakyFailStatus::default(),
+            last_run_status: finished_status(result),
+        }))
+    }
+
+    fn finished_status(result: ExecutionResultDescription) -> ExecuteStatus<LiveSpec> {
+        ExecuteStatus {
+            retry_data: RetryData {
+                attempt: 1,
+                total_attempts: 1,
+            },
+            output: ChildExecutionOutputDescription::Output {
+                result: Some(result.clone()),
+                output: ChildOutputDescription::Split {
+                    stdout: None,
+                    stderr: None,
+                },
+                errors: None,
+            },
+            result,
+            start_time: local_now(),
+            time_taken: Duration::ZERO,
+            is_slow: false,
+            delay_before_start: Duration::ZERO,
+            error_summary: None,
+            output_error_slice: None,
+        }
+    }
+
+    /// Two test instances, `first` and `second`, and a snapshot of load-aware
+    /// scheduling, for tests of how the dispatcher tracks tests that wait.
+    struct SchedulingFixture {
+        suite: RustTestSuite<'static>,
+        test_info: RustTestCaseSummary,
+        names: [TestCaseName; 2],
+    }
+
+    impl SchedulingFixture {
+        fn new() -> Self {
+            Self {
+                suite: make_test_suite("my-binary"),
+                test_info: RustTestCaseSummary {
+                    kind: Some(RustTestKind::TEST),
+                    ignored: false,
+                    filter_match: FilterMatch::Matches,
+                },
+                names: [TestCaseName::new("first"), TestCaseName::new("second")],
+            }
+        }
+
+        fn instances(&self) -> [TestInstance<'_>; 2] {
+            self.names.each_ref().map(|name| TestInstance {
+                name,
+                suite_info: &self.suite,
+                test_info: &self.test_info,
+            })
+        }
+
+        fn snapshots(
+            &self,
+        ) -> (
+            watch::Sender<SchedulingSnapshot>,
+            watch::Receiver<SchedulingSnapshot>,
+        ) {
+            watch::channel(SchedulingSnapshot {
+                share: 2,
+                capacity: 8,
+                runs: 2,
+                ..SchedulingSnapshot::default()
+            })
+        }
+    }
+
+    fn scheduling_test_cx<'a>(
+        events: &Mutex<Vec<Box<TestEvent<'a>>>>,
+        snapshots: watch::Receiver<SchedulingSnapshot>,
+    ) -> DispatcherContext<'a, impl FnMut(ReporterEvent<'a>) + Clone + Send> {
+        DispatcherContext::new(
+            |event| match event {
+                ReporterEvent::Test(event) => events.lock().unwrap().push(event),
+                ReporterEvent::Tick => {}
+            },
+            ReportUuid::new_v4(),
+            "default",
+            vec![],
+            2,
+            MaxFail::All,
+            crate::time::far_future_duration(),
+            None,
+            None,
+            Some(snapshots),
+        )
+    }
+
+    fn send_started<'a, F>(
+        cx: &mut DispatcherContext<'a, F>,
+        test_instance: TestInstance<'a>,
+    ) -> UnboundedReceiver<RunUnitRequest<'a>>
+    where
+        F: FnMut(ReporterEvent<'a>) + Send,
+    {
+        let (req_rx_tx, mut req_rx_rx) = oneshot::channel();
+        let response = cx.handle_event(InternalEvent::Executor(ExecutorEvent::Started {
+            threads: 1,
+            stress_index: None,
+            test_instance,
+            slot_assignment: global_slot_assignment(0),
+            command_line: vec![],
+            req_rx_tx,
+            flaky_result: FlakyResult::default(),
+        }));
+        assert_eq!(response, HandleEventResponse::None);
+        req_rx_rx
+            .try_recv()
+            .expect("the started test gets a channel")
+    }
+
+    fn send_waiting_for_readmission<'a, F>(
+        cx: &mut DispatcherContext<'a, F>,
+        test_instance: TestInstance<'a>,
+    ) where
+        F: FnMut(ReporterEvent<'a>) + Send,
+    {
+        let response = cx.handle_event(InternalEvent::Executor(
+            ExecutorEvent::WaitingForReadmission {
+                stress_index: None,
+                test_instance,
+            },
+        ));
+        assert_eq!(response, HandleEventResponse::None);
+    }
+
+    fn send_retry_started<'a, F>(
+        cx: &mut DispatcherContext<'a, F>,
+        test_instance: TestInstance<'a>,
+    ) -> oneshot::Receiver<()>
+    where
+        F: FnMut(ReporterEvent<'a>) + Send,
+    {
+        let (tx, rx) = oneshot::channel();
+        let response = cx.handle_event(InternalEvent::Executor(ExecutorEvent::RetryStarted {
+            stress_index: None,
+            test_instance,
+            slot_assignment: global_slot_assignment(0),
+            retry_data: RetryData {
+                attempt: 2,
+                total_attempts: 2,
+            },
+            command_line: vec![],
+            tx,
+        }));
+        assert_eq!(response, HandleEventResponse::None);
+        rx
+    }
+
+    fn send_waiting<'a, F>(
+        cx: &mut DispatcherContext<'a, F>,
+        test_instance: TestInstance<'a>,
+    ) -> UnboundedReceiver<RunUnitRequest<'a>>
+    where
+        F: FnMut(ReporterEvent<'a>) + Send,
+    {
+        let (req_rx_tx, mut req_rx_rx) = oneshot::channel();
+        let response = cx.handle_event(InternalEvent::Executor(
+            ExecutorEvent::WaitingForAdmission {
+                threads: 1,
+                stress_index: None,
+                test_instance,
+                req_rx_tx,
+            },
+        ));
+        assert_eq!(response, HandleEventResponse::None);
+        req_rx_rx
+            .try_recv()
+            .expect("the waiting test gets a channel")
+    }
+
+    /// Describes the events sent so far, and forgets them.
+    fn take_event_summaries(events: &Mutex<Vec<Box<TestEvent<'_>>>>) -> Vec<String> {
+        events
+            .lock()
+            .unwrap()
+            .drain(..)
+            .map(|event| match event.kind {
+                TestEventKind::TestWaiting {
+                    test_instance,
+                    running,
+                    ..
+                } => format!("{} waits, {running} running", test_instance.test_name),
+                TestEventKind::TestStarted {
+                    test_instance,
+                    running,
+                    ..
+                } => format!("{} started, {running} running", test_instance.test_name),
+                TestEventKind::TestRetryStarted {
+                    test_instance,
+                    running,
+                    ..
+                } => format!("{} retried, {running} running", test_instance.test_name),
+                TestEventKind::SchedulingUpdated { progress } => {
+                    format!("{} waiting", progress.waiting)
+                }
+                TestEventKind::RunBeginCancel { running, .. } => {
+                    format!("cancelled, {running} running")
+                }
+                TestEventKind::InputEnter { running, .. } => format!("{running} running"),
+                TestEventKind::TestFinished {
+                    test_instance,
+                    running,
+                    ..
+                } => format!("{} finished, {running} running", test_instance.test_name),
+                TestEventKind::RunBeginKill { running, .. } => {
+                    format!("killed, {running} running")
+                }
+                TestEventKind::SchedulingFinished { summary } => format!(
+                    "{} tests waited, capacity {:?}, up to {} runs",
+                    summary.waited,
+                    summary.capacity.expect("the run synced"),
+                    summary.max_runs,
+                ),
+                TestEventKind::RunFinished { .. } => "finished".to_owned(),
+                kind => panic!("unexpected event {kind:?}"),
+            })
+            .collect()
+    }
+
     fn cancel_test_cx<'a>(
         events: &Mutex<Vec<Box<TestEvent<'a>>>>,
     ) -> DispatcherContext<'a, impl FnMut(ReporterEvent<'a>) + Clone + Send> {
@@ -2522,6 +3636,7 @@ mod tests {
             0,
             MaxFail::All,
             crate::time::far_future_duration(),
+            None,
             None,
             None,
         )

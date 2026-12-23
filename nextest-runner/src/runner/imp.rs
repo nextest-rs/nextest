@@ -1,7 +1,10 @@
 // Copyright (c) The nextest Contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::{DispatcherContext, ExecutorContext, RunnerTaskState, StressLoopAction};
+use super::{
+    DispatcherContext, ExecutorContext, LoadAwareSchedulingConfig, RunnerTaskState,
+    StressLoopAction, load_aware_scheduling::LoadAwareScheduling,
+};
 use crate::{
     config::{
         core::EvaluatableProfile,
@@ -10,8 +13,9 @@ use crate::{
     },
     double_spawn::DoubleSpawnInfo,
     errors::{
-        ConfigureHandleInheritanceError, DebuggerCommandParseError, StressCountParseError,
-        TestRunnerBuildError, TestRunnerExecuteErrors, TracerCommandParseError,
+        ConfigureHandleInheritanceError, DebuggerCommandParseError, LoadAwareSchedulingDirError,
+        LoadAwareSchedulingError, StressCountParseError, TestRunnerBuildError,
+        TestRunnerExecuteErrors, TracerCommandParseError,
     },
     input::{InputHandler, InputHandlerKind, InputHandlerStatus},
     list::{OwnedTestInstanceId, TestInstanceWithSettings, TestList},
@@ -268,6 +272,7 @@ pub struct TestRunnerBuilder {
     stress_condition: Option<StressCondition>,
     interceptor: Interceptor,
     expected_outstanding: Option<BTreeSet<OwnedTestInstanceId>>,
+    load_aware_scheduling: Option<Result<LoadAwareSchedulingConfig, LoadAwareSchedulingDirError>>,
 }
 
 impl TestRunnerBuilder {
@@ -335,6 +340,21 @@ impl TestRunnerBuilder {
         self
     }
 
+    /// Shares test concurrency with the other nextest runs on this machine
+    /// that use the same ledger directory, adapting to machine load.
+    ///
+    /// If `config` is an error, or load-aware scheduling cannot be set up,
+    /// [`build`](Self::build) fails: a run never goes on unthrottled instead.
+    ///
+    /// This is experimental.
+    pub fn set_load_aware_scheduling(
+        &mut self,
+        config: Result<LoadAwareSchedulingConfig, LoadAwareSchedulingDirError>,
+    ) -> &mut Self {
+        self.load_aware_scheduling = Some(config);
+        self
+    }
+
     /// Creates a new test runner.
     ///
     /// `run_id` identifies this invocation. The caller should generate it via
@@ -374,6 +394,19 @@ impl TestRunnerBuilder {
 
         let input_handler = input_handler.build();
 
+        // Runs with one test thread join too, so that the other runs count
+        // them. They are never held up: the floor always admits a run's first
+        // test.
+        let load_aware_scheduling = match self.load_aware_scheduling {
+            Some(config) => {
+                let config = config.map_err(LoadAwareSchedulingError::Dir)?;
+                let scheduling =
+                    LoadAwareScheduling::start(&config, run_id.to_string(), test_threads)?;
+                Some(Arc::new(scheduling))
+            }
+            None => None,
+        };
+
         Ok(TestRunner {
             inner: TestRunnerInner {
                 run_id,
@@ -392,6 +425,7 @@ impl TestRunnerBuilder {
                 interceptor: self.interceptor,
                 expected_outstanding: self.expected_outstanding,
                 version_env_vars,
+                load_aware_scheduling,
                 runtime,
             },
             signal_handler,
@@ -569,6 +603,7 @@ struct TestRunnerInner<'a> {
     interceptor: Interceptor,
     expected_outstanding: Option<BTreeSet<OwnedTestInstanceId>>,
     version_env_vars: VersionEnvVars,
+    load_aware_scheduling: Option<Arc<LoadAwareScheduling>>,
     runtime: Runtime,
 }
 
@@ -602,6 +637,9 @@ impl<'a> TestRunnerInner<'a> {
             global_timeout,
             self.stress_condition.clone(),
             self.expected_outstanding.clone(),
+            self.load_aware_scheduling
+                .as_ref()
+                .map(|scheduling| scheduling.subscribe()),
         );
 
         let executor_cx = ExecutorContext::new(
@@ -616,6 +654,7 @@ impl<'a> TestRunnerInner<'a> {
             self.force_flaky_result,
             self.interceptor.clone(),
             self.version_env_vars.clone(),
+            self.load_aware_scheduling.clone(),
         );
 
         // Send the initial event.

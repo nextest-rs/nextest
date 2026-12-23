@@ -1523,6 +1523,13 @@ pub enum TestRunnerBuildError {
     /// An error occurred while setting up signals.
     #[error("error setting up signals")]
     SignalHandlerSetupError(#[from] SignalHandlerSetupError),
+
+    /// Load-aware scheduling could not be set up.
+    #[error(
+        "failed to set up load-aware scheduling ({})",
+        LoadAwareSchedulingError::DISABLE_HINT
+    )]
+    LoadAwareScheduling(#[from] LoadAwareSchedulingError),
 }
 
 /// Errors that occurred while managing test runner Tokio tasks.
@@ -2546,6 +2553,58 @@ pub enum StateDirError {
         #[source]
         error: std::io::Error,
     },
+}
+
+/// An error determining the directory for load-aware scheduling.
+#[derive(Debug, Error)]
+pub enum LoadAwareSchedulingDirError {
+    /// The platform base strategy could not be determined.
+    ///
+    /// This typically means the platform doesn't support standard directory layouts.
+    #[error("could not determine platform base directory strategy")]
+    BaseDirStrategy(#[source] HomeDirError),
+
+    /// The platform cache directory path is not valid UTF-8.
+    #[error("platform cache directory is not valid UTF-8: {path:?}")]
+    CacheDirNotUtf8 {
+        /// The path that was not valid UTF-8.
+        path: PathBuf,
+    },
+}
+
+/// An error that stops a run that uses load-aware scheduling.
+///
+/// Load-aware scheduling never lets a run go on unthrottled: a run that cannot
+/// use it fails with this error instead.
+#[derive(Debug, Error)]
+pub enum LoadAwareSchedulingError {
+    /// The directory for the ledger could not be determined.
+    #[error("could not determine the load-aware scheduling directory")]
+    Dir(#[source] LoadAwareSchedulingDirError),
+
+    /// The ledger could not be accessed.
+    #[error("failed to {action} `{path}`")]
+    Io {
+        /// What failed.
+        action: &'static str,
+        /// The path that could not be accessed.
+        path: Utf8PathBuf,
+        /// The underlying error.
+        #[source]
+        error: std::io::Error,
+    },
+
+    /// The thread that syncs with the ledger could not be spawned.
+    #[error("failed to spawn the load-aware scheduling thread")]
+    SpawnThread(#[source] std::io::Error),
+}
+
+impl LoadAwareSchedulingError {
+    /// How to run without load-aware scheduling, for messages about this
+    /// error.
+    pub const DISABLE_HINT: &'static str = "to run without load-aware scheduling, \
+        remove `load-aware-scheduling = true` from `[experimental]` in the user config, \
+        or unset NEXTEST_EXPERIMENTAL_LOAD_AWARE_SCHEDULING, whichever enables it";
 }
 
 /// An error during recording session setup.

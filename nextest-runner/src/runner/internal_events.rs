@@ -73,9 +73,22 @@ pub(super) enum ExecutorEvent<'a> {
         total: usize,
         status: SetupScriptExecuteStatus<LiveSpec>,
     },
+    // A test is waiting for load-aware scheduling before it starts. This is
+    // followed by Started, unless the dispatcher ends the unit first.
+    WaitingForAdmission {
+        stress_index: Option<StressIndex>,
+        test_instance: TestInstance<'a>,
+        // The test threads the test needs.
+        threads: usize,
+        // See the note in the `Started` variant. The dispatcher drops its end
+        // of the channel to end the unit while it waits.
+        req_rx_tx: oneshot::Sender<UnboundedReceiver<RunUnitRequest<'a>>>,
+    },
     Started {
         stress_index: Option<StressIndex>,
         test_instance: TestInstance<'a>,
+        // The test threads the test needs.
+        threads: usize,
         slot_assignment: TestSlotAssignment,
         command_line: Vec<String>,
         // The channel over which to return the unit request.
@@ -105,6 +118,14 @@ pub(super) enum ExecutorEvent<'a> {
         failure_output: TestOutputDisplay,
         run_status: ExecuteStatus<LiveSpec>,
         delay_before_next_attempt: Duration,
+    },
+    // A test whose threads were released for the delay before a retry is
+    // waiting for load-aware scheduling to admit it again. This is followed
+    // by RetryStarted, unless the run is cancelled first. The test serves its
+    // existing request channel while it waits.
+    WaitingForReadmission {
+        stress_index: Option<StressIndex>,
+        test_instance: TestInstance<'a>,
     },
     RetryStarted {
         stress_index: Option<StressIndex>,

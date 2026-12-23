@@ -48,6 +48,15 @@ const SPAWN_INHERITS_PIPES: bool = cfg!(all(
     ))
 ));
 
+/// Whether this process creates the processes of tests one at a time: Windows
+/// std serializes `CreateProcess`, and without atomic CLOEXEC, fork/exec spawns
+/// take [`PROCESS_SPAWN_LOCK`] for writing. Apple spawns an absolute program
+/// with `posix_spawn`, which takes it only for reading, so this is false there,
+/// although a program found through `PATH` (such as a wrapper) is spawned
+/// with fork/exec.
+pub(crate) const SPAWNS_ARE_SERIAL: bool =
+    cfg!(windows) || (SPAWN_INHERITS_PIPES && !cfg!(target_vendor = "apple"));
+
 /// Without atomic CLOEXEC, a concurrent spawn can inherit a pipe before CLOEXEC
 /// is set, and a test that inherits a capture pipe shows up as leaky
 /// (rust-lang/rust#95584).
