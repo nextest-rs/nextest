@@ -1186,8 +1186,8 @@ where
             start_time: stopwatch_end.start_time,
             run_id: self.run_id,
             elapsed: stopwatch_end.active,
-            run_stats: stress_stats.map_or_else(
-                || RunFinishedStats::Single(self.run_stats),
+            run_stats: stress_stats.map_or(
+                RunFinishedStats::Single(self.run_stats),
                 RunFinishedStats::Stress,
             ),
             outstanding_not_seen: tests_not_seen,

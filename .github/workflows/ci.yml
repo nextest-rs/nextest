@@ -311,9 +311,10 @@ jobs:
 
   test-archive-target-runner:
     name: Test archives with a target runner
-    # We need at least 24.04 for updated wine and mingw. 22.04 has a wine that's too old (and the
-    # official WineHQ PPA breaks every so often).
-    runs-on: ubuntu-24.04
+    # We need at least 26.04, because Rust 1.101 and above use native
+    # thread-local storage on windows-gnu, which requires binutils 2.44 or
+    # newer.
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
