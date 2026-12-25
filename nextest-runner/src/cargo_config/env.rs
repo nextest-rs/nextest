@@ -13,6 +13,8 @@ use std::{
 #[derive(Clone, Debug)]
 pub struct EnvironmentMap {
     map: BTreeMap<imp::EnvKey, CargoEnvironmentVariable>,
+    /// The directory that relative values specified via `--config KEY=VALUE` are resolved against.
+    cwd: Utf8PathBuf,
 }
 
 impl EnvironmentMap {
@@ -67,7 +69,10 @@ impl EnvironmentMap {
             }
         }
 
-        Self { map }
+        Self {
+            map,
+            cwd: configs.cwd().to_owned(),
+        }
     }
 
     /// Creates an empty `EnvironmentMap`.
@@ -77,6 +82,8 @@ impl EnvironmentMap {
     pub fn empty() -> Self {
         Self {
             map: BTreeMap::new(),
+            // This is never used, since there are no variables to resolve.
+            cwd: Utf8PathBuf::new(),
         }
     }
 
@@ -96,14 +103,14 @@ impl EnvironmentMap {
             }
 
             let value = if var.relative.unwrap_or_default() {
-                let base_path = match &var.source {
-                    Some(source_path) => source_path,
-                    None => unreachable!(
-                        "Cannot use a relative path for environment variable {name:?} \
-                        whose source is not a config file (this should already have been checked)"
-                    ),
+                let relative_dir = match &var.source {
+                    Some(source_path) => relative_dir_for(source_path),
+                    // A single `--config KEY=VALUE` option can't set both `value` and `relative`,
+                    // but `relative` can be inherited from a config lower in precedence. Cargo
+                    // resolves these values against the current directory.
+                    None => Some(self.cwd.as_path()),
                 };
-                relative_dir_for(base_path).map_or_else(
+                relative_dir.map_or_else(
                     || var.value.clone(),
                     |rel_dir| rel_dir.join(&var.value).into_string(),
                 )
@@ -120,7 +127,8 @@ impl EnvironmentMap {
 /// <https://doc.rust-lang.org/cargo/reference/config.html#env>.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CargoEnvironmentVariable {
-    /// The source `config.toml` file. See
+    /// The source `config.toml` file, or `None` if the value was specified via
+    /// `--config KEY=VALUE`. See
     /// <https://doc.rust-lang.org/cargo/reference/config.html#hierarchical-structure> for the
     /// lookup order.
     pub source: Option<Utf8PathBuf>,
@@ -137,8 +145,9 @@ pub struct CargoEnvironmentVariable {
     /// Note: None means false.
     pub force: Option<bool>,
 
-    /// Interpret the environment variable as a path relative to the directory containing the source
-    /// `config.toml` file.
+    /// Interpret the environment variable as a path relative to the parent of the directory
+    /// containing the source `config.toml` file, or to the current directory if the value was
+    /// specified via `--config KEY=VALUE`.
     ///
     /// Note: None means false.
     pub relative: Option<bool>,
@@ -352,6 +361,70 @@ mod tests {
             Vec::new(),
         )
         .expect_err("CLI configs can't be relative");
+    }
+
+    #[test]
+    fn test_relative_value_resolution() {
+        const VAR: &str = "__NEXTEST_TEST_RELATIVE_VAR";
+
+        let dir = camino_tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize_utf8().unwrap();
+        let cwd = root.join("member");
+        std::fs::create_dir_all(root.join(".cargo")).unwrap();
+        std::fs::create_dir_all(cwd.join(".cargo")).unwrap();
+        std::fs::write(
+            root.join(".cargo/config.toml"),
+            format!("[env]\n{VAR} = {{ value = \"root-file\", relative = true }}\n"),
+        )
+        .unwrap();
+        // This file has a higher precedence than the one above, and doesn't set `relative`.
+        std::fs::write(
+            root.join("extra.toml"),
+            format!("[env]\n{VAR} = {{ value = \"extra-file\" }}\n"),
+        )
+        .unwrap();
+
+        let extra_path = root.join("extra.toml").into_string();
+        let cli_value = format!("env.{VAR}.value=\"cli\"");
+        let simplified_root = imp::strip_unc_prefix(&root);
+
+        let cases: &[(&str, &[&str], Utf8PathBuf)] = &[
+            (
+                "value and relative from the same file",
+                &[],
+                simplified_root.join("root-file"),
+            ),
+            (
+                "value from --config FILE, relative from a discovered file",
+                &[&extra_path],
+                relative_dir_for(&root.join("extra.toml"))
+                    .expect("the temp dir has a parent")
+                    .join("extra-file"),
+            ),
+            (
+                "value from --config KEY=VALUE, relative from a discovered file",
+                &[&cli_value],
+                cwd.join("cli"),
+            ),
+            (
+                "value from --config KEY=VALUE, with --config FILE also present",
+                &[&extra_path, &cli_value],
+                cwd.join("cli"),
+            ),
+        ];
+
+        for (description, cli_configs, expected) in cases {
+            let configs =
+                CargoConfigs::new_with_isolation(*cli_configs, &cwd, &root, Vec::new()).unwrap();
+            let mut command = Command::new("unused");
+            EnvironmentMap::new(&configs).apply_env(&mut command);
+
+            let actual = command
+                .get_envs()
+                .find_map(|(key, value)| (key == VAR).then_some(value))
+                .flatten();
+            assert_eq!(actual, Some(expected.as_os_str()), "{description}");
+        }
     }
 
     #[test]
