@@ -1,9 +1,10 @@
 {#-
   Based on mkdocs-material's nav-item.html, with sidebar_icon support.
   When a page sets `sidebar_icon: false` in frontmatter, the icon is hidden
-  in the sidebar (but still available for social cards). A margin-left on the
-  link preserves alignment with sibling pages that show icons, without
-  extending the clickable area.
+  in the sidebar (but still available for social cards).
+
+  Extra padding on the link keeps it aligned with sibling pages that show
+  icons, and keeps the full width clickable.
 -#}
 {% macro render_status(nav_item, type) %}
   {% set class = "md-status md-status--" ~ type %}

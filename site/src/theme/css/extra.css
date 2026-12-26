@@ -202,15 +202,17 @@
     letter-spacing: -0.028em;
 }
 
-/* Indent for sidebar entries with hidden icons (sidebar_icon: false),
-   matching the icon width + flex gap. Margin is outside the clickable
-   area, unlike a spacer element inside the link. */
+/*
+ * Sidebar entries with hidden icons are indented to line up with entries that
+ * show one. The indent is padding rather than margin, so that the click target
+ * covers the full width.
+ */
 .md-nav__link--icon-hidden {
     /*
-     * The 0.8rem is the 0.6rem flex gap plus the 0.2rem margin that the theme
-     * puts on every sidebar link.
+     * This is the theme's 0.8rem link padding, plus the 1.3em icon and the
+     * 0.6rem gap after it.
      */
-    margin-left: calc(1.3em + 0.8rem);
+    padding-left: calc(0.8rem + 1.3em + 0.6rem);
 }
 
 /* hide the latest tag because it always gets truncated -- ideally we can fetch get.nexte.st */
