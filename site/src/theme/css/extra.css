@@ -176,14 +176,9 @@
     }
 }
 
-.md-typeset h1,
-.md-typeset h2,
-.md-typeset h3,
-.md-typeset h4,
-.md-typeset h5,
-.md-typeset h6 {
-    font-weight: 325;
-    font-feature-settings: "ss01", "ss03", "cv11";
+.md-typeset :is(h1, h2, h3, h4, h5, h6) {
+    font-family: "Figtree", var(--md-text-font);
+    font-feature-settings: normal;
 }
 
 .md-typeset h1 > code,
@@ -195,16 +190,29 @@
     font-weight: 450;
 }
 
+/*
+ * Larger headings are lighter to give the site an airy look. Smaller headings
+ * are heavier so that they stand out from the body text.
+ */
 .md-typeset h1 {
-    letter-spacing: -0.041em;
+    font-size: 2.2em;
+    font-weight: 300;
+    letter-spacing: -0.02em;
 }
 
 .md-typeset h2 {
-    letter-spacing: -0.03em;
+    font-size: 1.65em;
+    font-weight: 325;
+    letter-spacing: -0.012em;
 }
 
 .md-typeset h3 {
-    letter-spacing: -0.028em;
+    font-weight: 400;
+    letter-spacing: -0.008em;
+}
+
+.md-typeset :is(h4, h5, h6) {
+    font-weight: 500;
 }
 
 /*
@@ -314,10 +322,11 @@ body:has(.mdx-hero):has(.md-tabs:not([hidden])) .md-header {
 
 .mdx-hero__content h1 {
     color: var(--md-default-fg-color);
-    font-size: 2.5rem;
+    font-size: 2.75rem;
     margin: 0 0 1rem;
     line-height: 1.15;
-    letter-spacing: -0.04em;
+    letter-spacing: -0.025em;
+    text-wrap: balance;
 }
 
 .mdx-hero__content p {
@@ -437,6 +446,10 @@ body:has(.mdx-hero):has(.md-tabs:not([hidden])) .md-header {
 }
 
 @media only screen and (max-width: 480px) {
+    .mdx-hero__content h1 {
+        font-size: 2.25rem;
+    }
+
     .mdx-hero .md-typeset .mdx-hero__install .tabbed-labels > label {
         font-size: 0.65rem;
         padding-left: 0.5em;

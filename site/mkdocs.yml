@@ -72,6 +72,7 @@ extra:
 
 extra_css:
     - fonts/inter.css
+    - fonts/figtree.css
     - theme/css/extra.css
 
 extra_javascript:
