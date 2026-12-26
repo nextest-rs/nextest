@@ -328,6 +328,23 @@ mod tests {
             .get(OsStr::new("SOME_VAR"))
             .expect("SOME_VAR is specified in test config");
         assert_eq!(var.value, "cli-config");
+
+        let configs = CargoConfigs::new_with_isolation(
+            [
+                "env.SOME_VAR=\"cli-config-1\"",
+                "env.SOME_VAR=\"cli-config-2\"",
+            ],
+            &dir_foo_bar_path,
+            &dir_path,
+            Vec::new(),
+        )
+        .unwrap();
+        let env = EnvironmentMap::new(&configs);
+        let var = env
+            .map
+            .get(OsStr::new("SOME_VAR"))
+            .expect("SOME_VAR is specified in test config");
+        assert_eq!(var.value, "cli-config-2");
     }
 
     #[test]
