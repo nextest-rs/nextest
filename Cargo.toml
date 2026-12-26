@@ -161,7 +161,7 @@ unicode-ident = "1.0.27"
 unicode-normalization = "0.1.26"
 ureq = { version = "3.4.2", default-features = false }
 usdt = "0.6.0"
-walkdir = "2.5.0"
+walkdir = "2.5.1"
 # webpki-roots 1.0.10 removes emSign ECC Root CA - G3 (eMudhra compromise,
 # 2026-10-20).
 webpki-roots = { version = "1.0.11", default-features = false }
