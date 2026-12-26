@@ -11,7 +11,6 @@ site_dir: output
 
 theme:
     name: material
-    variant: classic
     custom_dir: overrides
     icon:
         logo: material/format-list-checks
