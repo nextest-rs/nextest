@@ -21,6 +21,7 @@ theme:
         - navigation.footer
         - navigation.instant
         - navigation.instant.prefetch
+        - navigation.instant.preview
         - navigation.instant.progress
         # Makes "summarized/full" and "colorized/plaintext" tabs linked
         - content.tabs.link
@@ -28,6 +29,7 @@ theme:
         - content.action.edit
         - content.action.view
         - search.highlight
+        - toc.follow
     palette:
         # Palette toggle for automatic mode
         - media: "(prefers-color-scheme)"
