@@ -271,16 +271,8 @@ impl<'store> ExclusiveLockedRunStore<'store> {
         for run in &mut self.runs {
             if run.run_id == run_id {
                 run.sizes = RecordedSizes {
-                    log: ComponentSizes {
-                        compressed: sizes.log.compressed,
-                        uncompressed: sizes.log.uncompressed,
-                        entries: sizes.log.entries,
-                    },
-                    store: ComponentSizes {
-                        compressed: sizes.store.compressed,
-                        uncompressed: sizes.store.uncompressed,
-                        entries: sizes.store.entries,
-                    },
+                    log: sizes.log,
+                    store: sizes.store,
                 };
                 run.status = status;
                 run.duration_secs = duration_secs;

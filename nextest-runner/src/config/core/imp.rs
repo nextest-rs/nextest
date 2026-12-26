@@ -17,8 +17,8 @@ use crate::{
         },
         overrides::{
             CompiledByProfile, CompiledData, CompiledDefaultFilter, DeserializedOverride,
-            ListSettings, ProfileDefaultFilter, SettingSource, TestSettings,
-            group_membership::PrecomputedGroupMembership,
+            ListSettings, PrecomputedGroupMembership, ProfileDefaultFilter, SettingSource,
+            TestSettings,
         },
         scripts::{
             DeserializedProfileScriptConfig, ProfileScriptType, ScriptConfig, ScriptId, ScriptInfo,

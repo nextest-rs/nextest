@@ -204,7 +204,7 @@ impl RunIdIndex {
     ///
     /// The prefix can include or omit dashes. Returns `Ok(run_id)` if exactly
     /// one run matches, or an error if none or multiple match.
-    pub fn resolve_prefix(&self, prefix: &str) -> Result<ReportUuid, PrefixResolutionError> {
+    pub(super) fn resolve_prefix(&self, prefix: &str) -> Result<ReportUuid, PrefixResolutionError> {
         // Validate and normalize the prefix.
         let normalized = prefix.replace('-', "").to_lowercase();
         if !normalized.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -330,7 +330,7 @@ fn common_hex_prefix_len(a: &str, b: &str) -> usize {
 /// [`super::store::RunStoreSnapshot::resolve_run_id`], which can enrich the
 /// error with full `RecordedRunInfo` data.
 #[derive(Clone, Debug)]
-pub enum PrefixResolutionError {
+pub(super) enum PrefixResolutionError {
     /// No run found matching the prefix.
     NotFound,
 
