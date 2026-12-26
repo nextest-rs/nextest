@@ -3,8 +3,6 @@
 # - Render social images at 2x (2400x1260) because Pillow snaps each glyph to a
 #   whole pixel, which makes letter spacing visibly uneven at 1x. All sizes and
 #   offsets below are at 2x.
-# - All text uses the Inter 28pt variant for better text spacing than the
-#   default (14pt) variant.
 
 definitions:
     - &page_title >-
@@ -80,7 +78,6 @@ layers:
               height: 1.15
           font:
               family: Inter
-              variant: 28pt
               style: Bold
 
     - size: { width: 160, height: 12 }
@@ -99,7 +96,6 @@ layers:
               height: 1.3
           font:
               family: Inter
-              variant: 28pt
               style: Regular
 
     - size: { width: 800, height: 48 }

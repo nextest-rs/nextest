@@ -2,9 +2,8 @@
 
 set -e -o pipefail
 
-# Build the site with mkdocs.
 cd site
-uv run mkdocs build
+uv run zensical build --clean
 
 # Emit JSON schemas from the installed nextest binary so they are served at
 # https://nexte.st/schemas/<name>.json. The schemas track whichever nextest is

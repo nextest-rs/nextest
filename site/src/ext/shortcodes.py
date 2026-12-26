@@ -22,8 +22,7 @@
 # Expands `<!-- md:version X -->` and `<!-- md:flag experimental -->` into
 # badges.
 #
-# This is a Markdown extension rather than an MkDocs hook to prepare to run
-# under Zensical, which doesn't support hooks.
+# This is a Markdown extension because Zensical doesn't support MkDocs hooks.
 
 from __future__ import annotations
 
