@@ -1,5 +1,5 @@
 {#-
-  Based on mkdocs-material's nav-item.html, with sidebar_icon support.
+  Based on Zensical's nav-item.html, with sidebar_icon support.
   When a page sets `sidebar_icon: false` in frontmatter, the icon is hidden
   in the sidebar (but still available for social cards).
 
@@ -15,14 +15,9 @@
     <span class="{{ class }}"></span>
   {% endif %}
 {% endmacro %}
-{% macro render_title(nav_item) %}
-  {% if nav_item.typeset %}
-    <span class="md-typeset">
-      {{ nav_item.typeset.title }}
-    </span>
-  {% else %}
-    {{ nav_item.title }}
-  {% endif %}
+{% macro render_title(nav_item, ref) %}
+  {% set ref = ref or nav_item %}
+  {{ ref.title or nav_item.title }}
 {% endmacro %}
 {% macro render_content(nav_item, ref) %}
   {% set ref = ref or nav_item %}
@@ -32,7 +27,7 @@
     {% endif %}
   {% endif %}
   <span class="md-ellipsis">
-    {{ render_title(ref) }}
+    {{ render_title(nav_item, ref) }}
     {% if nav_item.meta and nav_item.meta.subtitle %}
       <br>
       <small>{{ nav_item.meta.subtitle }}</small>
@@ -45,15 +40,16 @@
     {{ render_status(nav_item, nav_item.meta.status) }}
   {% endif %}
 {% endmacro %}
-{% macro render_pruned(nav_item, ref) %}
+{% macro render_pruned(nav_item, ref, content) %}
   {% set ref = ref or nav_item %}
-  {% set first = nav_item.children | first %}
+  {% set content = content or ref %}
+  {% set first = content if content.is_index else nav_item.children | first %}
   {% if first and first.children %}
-    {{ render_pruned(first, ref) }}
+    {{ render_pruned(first, ref, content) }}
   {% else %}
     <a href="{{ first.url | url }}" class="md-nav__link">
-      {{ render_content(ref) }}
-      {% if nav_item.children | length > 0 %}
+      {{ render_content(content, ref) }}
+      {% if not content.is_index or nav_item.children | length > 1 %}
         <span class="md-nav__icon md-icon"></span>
       {% endif %}
     </a>
@@ -116,7 +112,7 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         {% else %}
-          {% set class = "md-nav__link--active" if index == page %}
+          {% set class = "md-nav__link--active" if index.active %}
           <div class="md-nav__link md-nav__container">
             <a href="{{ index.url | url }}" class="md-nav__link {{ class }}">
               {{ render_content(index, nav_item) }}
@@ -129,28 +125,32 @@
             {% endif %}
           </div>
         {% endif %}
-        <nav class="md-nav" data-md-level="{{ level }}" aria-labelledby="{{ path }}_label" aria-expanded="{{ nav_item.active | tojson }}">
-          <label class="md-nav__title" for="{{ path }}">
-            <span class="md-nav__icon md-icon"></span>
-            {{ render_title(nav_item) }}
-          </label>
-          <ul class="md-nav__list" data-md-scrollfix>
-            {% for item in nav_item.children %}
-              {% if not index or item != index %}
-                {{ render(item, path ~ "_" ~ loop.index, level + 1, nav_item) }}
-              {% endif %}
-            {% endfor %}
-          </ul>
-        </nav>
+        {% if not index or nav_item.children | length > 1 %}
+          <nav class="md-nav" data-md-level="{{ level }}" aria-labelledby="{{ path }}_label" aria-expanded="{{ nav_item.active | tojson }}">
+            <label class="md-nav__title" for="{{ path }}">
+              <span class="md-nav__icon md-icon"></span>
+              {{ render_title(nav_item) }}
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              {% for item in nav_item.children %}
+                {% if not index or item != index %}
+                  {{ render(item, path ~ "_" ~ loop.index, level + 1, nav_item) }}
+                {% endif %}
+              {% endfor %}
+            </ul>
+          </nav>
+        {% endif %}
       {% else %}
-        {{ render_pruned(nav_item) }}
+        {{ render_pruned(nav_item, none, index) }}
       {% endif %}
     </li>
-  {% elif nav_item == page %}
+  {% elif nav_item.active %}
     <li class="{{ class }}">
       {% set toc = page.toc %}
       {% set icon_hidden = nav_item.meta and nav_item.meta.icon and nav_item.meta.sidebar_icon is defined and not nav_item.meta.sidebar_icon %}
-      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      {% if config.theme.variant == "classic" %}
+        <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      {% endif %}
       {% set first = toc | first %}
       {% if first and first.level == 1 %}
         {% set toc = first.children %}
