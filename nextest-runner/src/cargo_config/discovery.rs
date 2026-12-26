@@ -113,33 +113,30 @@ impl CargoConfigs {
     pub(crate) fn discovered_configs(
         &self,
     ) -> impl DoubleEndedIterator<Item = DiscoveredConfig<'_>> + '_ {
-        // NOTE: The order is:
-        // 1. --config k=v
-        // 2. --config <file>
-        // 3. Environment variables
-        // 4. .cargo/configs.
+        // Configs are returned from highest to lowest precedence:
         //
-        // 2 and 3 used to be reversed in older versions of Rust, but this has been fixed as of Rust
-        // 1.68 (https://github.com/rust-lang/cargo/pull/11077).
-        let cli_option_iter = self
+        // 1. --config arguments, whether they are files or KEY=VALUE options. Cargo merges these in
+        //    order and later ones override earlier ones, so we iterate over them in reverse.
+        // 2. Environment variables.
+        // 3. .cargo/config.toml files.
+        //
+        // Before Rust 1.66, environment variables took precedence over --config files
+        // (https://github.com/rust-lang/cargo/pull/11077).
+        let cli_iter = self
             .cli_configs
             .iter()
-            .filter(|(source, _)| matches!(source, CargoConfigSource::CliOption))
-            .map(|(source, config)| DiscoveredConfig::CliOption { config, source });
-
-        let cli_file_iter = self
-            .cli_configs
-            .iter()
-            .filter(|(source, _)| matches!(source, CargoConfigSource::File(_)))
-            .map(|(source, config)| DiscoveredConfig::File { config, source });
+            .rev()
+            .map(|(source, config)| match source {
+                CargoConfigSource::CliOption => DiscoveredConfig::CliOption { config, source },
+                CargoConfigSource::File(_) => DiscoveredConfig::File { config, source },
+            });
 
         let cargo_config_file_iter = self
             .discovered
             .iter()
             .map(|(source, config)| DiscoveredConfig::File { config, source });
 
-        cli_option_iter
-            .chain(cli_file_iter)
+        cli_iter
             .chain(std::iter::once(DiscoveredConfig::Env))
             .chain(cargo_config_file_iter)
     }

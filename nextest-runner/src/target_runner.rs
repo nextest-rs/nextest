@@ -578,43 +578,23 @@ mod tests {
             None,
         );
 
-        // Config is followed from left to right.
+        // The last --config argument takes precedence, matching Cargo.
         assert_eq!(
             find_config(
                 Platform::new("x86_64-pc-windows-gnu", TargetFeatures::Unknown).unwrap(),
                 &[
-                    "target.'cfg(windows)'.runner='windows-runner'",
-                    "target.'cfg(all())'.runner='all-runner'"
+                    "target.'cfg(windows)'.runner='first-runner'",
+                    "target.'cfg(windows)'.runner='./last-runner'",
                 ],
                 &dir_path,
                 &dir_path,
             ),
             Some(PlatformRunner {
-                runner_binary: "windows-runner".into(),
+                runner_binary: dir_path.join("last-runner"),
                 args: vec![],
                 source: PlatformRunnerSource::CargoConfig {
                     source: CargoConfigSource::CliOption,
                     target_table: "cfg(windows)".into()
-                },
-            }),
-        );
-
-        assert_eq!(
-            find_config(
-                Platform::new("x86_64-pc-windows-gnu", TargetFeatures::Unknown).unwrap(),
-                &[
-                    "target.'cfg(all())'.runner='./all-runner'",
-                    "target.'cfg(windows)'.runner='windows-runner'",
-                ],
-                &dir_path,
-                &dir_path,
-            ),
-            Some(PlatformRunner {
-                runner_binary: dir_path.join("all-runner"),
-                args: vec![],
-                source: PlatformRunnerSource::CargoConfig {
-                    source: CargoConfigSource::CliOption,
-                    target_table: "cfg(all())".into()
                 },
             }),
         );

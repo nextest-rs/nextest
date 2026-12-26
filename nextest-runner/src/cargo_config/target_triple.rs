@@ -593,7 +593,7 @@ mod tests {
             })
         );
 
-        // --config arguments are followed left to right.
+        // The last --config argument takes precedence, matching Cargo.
         assert_eq!(
             find_target_triple(
                 &[
@@ -605,7 +605,7 @@ mod tests {
                 &dir_path
             ),
             Some(TargetTriple {
-                platform: platform("aarch64-unknown-linux-gnu"),
+                platform: platform("x86_64-unknown-linux-musl"),
                 source: TargetTripleSource::CargoConfig {
                     source: CargoConfigSource::CliOption,
                 },
@@ -662,10 +662,9 @@ mod tests {
             })
         );
 
-        // --config <path> should be parsed correctly. Config files passed in via --config currently
-        // come after keys and values passed in via --config, and before the environment (this
-        // didn't used to be the case in older versions of Rust, but is now the case as of Rust 1.68
-        // with https://github.com/rust-lang/cargo/pull/11077).
+        // --config also accepts a path to a file. Files and KEY=VALUE options
+        // have the same precedence, so the last argument is used. Both take
+        // precedence over the environment.
         assert_eq!(
             find_target_triple(&["extra-config.toml"], None, &dir_foo_path, &dir_path),
             Some(TargetTriple {
@@ -720,9 +719,9 @@ mod tests {
                 &dir_path
             ),
             Some(TargetTriple {
-                platform: platform("x86_64-unknown-linux-musl"),
+                platform: platform("aarch64-unknown-linux-gnu"),
                 source: TargetTripleSource::CargoConfig {
-                    source: CargoConfigSource::CliOption,
+                    source: CargoConfigSource::File(dir_foo_path.join("extra-config.toml")),
                 },
                 location: TargetDefinitionLocation::Builtin,
             })
