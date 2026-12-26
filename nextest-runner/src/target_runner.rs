@@ -117,16 +117,14 @@ impl PlatformRunner {
         configs: &CargoConfigs,
         target: &Platform,
     ) -> Result<Option<Self>, TargetRunnerError> {
-        // Now that we've found all of the config files that could declare
-        // a runner that matches our target triple, we need to actually find
-        // all the matches, but in reverse order as the closer the config is
-        // to our current working directory, the higher precedence it has
+        // First, look for a runner for the exact triple. discovered_configs returns
+        // configs from highest to lowest precedence, so we use the first match.
         for discovered_config in configs.discovered_configs() {
             match discovered_config {
                 DiscoveredConfig::CliOption { config, source }
                 | DiscoveredConfig::File { config, source } => {
                     if let Some(runner) =
-                        Self::from_cli_option_or_file(target, config, source, configs.cwd())?
+                        Self::from_exact_triple(target, config, source, configs.cwd())?
                     {
                         return Ok(Some(runner));
                     }
@@ -141,31 +139,59 @@ impl PlatformRunner {
             }
         }
 
+        // Like Cargo, only look at target.'cfg(..)' tables if neither the
+        // configs nor the environment specify a runner for the exact triple.
+        // This means that an exact match takes precedence over a cfg() match,
+        // even if the cfg() match is in a config with higher precedence.
+        // Environment variables can only specify runners for exact triples.
+        for discovered_config in configs.discovered_configs() {
+            match discovered_config {
+                DiscoveredConfig::CliOption { config, source }
+                | DiscoveredConfig::File { config, source } => {
+                    if let Some(runner) =
+                        Self::from_matching_cfg(target, config, source, configs.cwd())?
+                    {
+                        return Ok(Some(runner));
+                    }
+                }
+                DiscoveredConfig::Env => {}
+            }
+        }
+
         Ok(None)
     }
 
-    fn from_cli_option_or_file(
-        target: &target_spec::Platform,
+    fn from_exact_triple(
+        target: &Platform,
+        config: &CargoConfig,
+        source: &CargoConfigSource,
+        cwd: &Utf8Path,
+    ) -> Result<Option<Self>, TargetRunnerError> {
+        if let Some(targets) = &config.target
+            && let Some(parent) = targets.get(target.triple_str())
+            && let Some(runner) = &parent.runner
+        {
+            return Ok(Some(Self::parse_runner(
+                PlatformRunnerSource::CargoConfig {
+                    source: source.clone(),
+                    target_table: target.triple_str().into(),
+                },
+                runner.clone(),
+                cwd,
+            )?));
+        }
+
+        Ok(None)
+    }
+
+    fn from_matching_cfg(
+        target: &Platform,
         config: &CargoConfig,
         source: &CargoConfigSource,
         cwd: &Utf8Path,
     ) -> Result<Option<Self>, TargetRunnerError> {
         if let Some(targets) = &config.target {
-            // First lookup by the exact triple, as that one always takes precedence
-            if let Some(parent) = targets.get(target.triple_str())
-                && let Some(runner) = &parent.runner
-            {
-                return Ok(Some(Self::parse_runner(
-                    PlatformRunnerSource::CargoConfig {
-                        source: source.clone(),
-                        target_table: target.triple_str().into(),
-                    },
-                    runner.clone(),
-                    cwd,
-                )?));
-            }
-
-            // Next check if there are target.'cfg(..)' expressions that match
+            // Check if there are target.'cfg(..)' expressions that match
             // the target. cargo states that it is not allowed for more than
             // 1 cfg runner to match the target, but we let cargo handle that
             // error itself, we just use the first one that matches
@@ -487,6 +513,9 @@ mod tests {
         // ---
         // CLI configs
         // ---
+
+        // The runner for the exact triple in .cargo/config takes precedence
+        // over the cfg() runner on the command line.
         assert_eq!(
             find_config(
                 Platform::new("x86_64-pc-windows-msvc", TargetFeatures::Unknown).unwrap(),
@@ -495,11 +524,11 @@ mod tests {
                 &dir_path,
             ),
             Some(PlatformRunner {
-                runner_binary: "windows-runner".into(),
+                runner_binary: dir_path.join("../parent-wine"),
                 args: vec![],
                 source: PlatformRunnerSource::CargoConfig {
-                    source: CargoConfigSource::CliOption,
-                    target_table: "cfg(windows)".into()
+                    source: CargoConfigSource::File(dir_path.join(".cargo/config")),
+                    target_table: "x86_64-pc-windows-msvc".into()
                 },
             }),
         );
@@ -552,7 +581,7 @@ mod tests {
         // Config is followed from left to right.
         assert_eq!(
             find_config(
-                Platform::new("x86_64-pc-windows-msvc", TargetFeatures::Unknown).unwrap(),
+                Platform::new("x86_64-pc-windows-gnu", TargetFeatures::Unknown).unwrap(),
                 &[
                     "target.'cfg(windows)'.runner='windows-runner'",
                     "target.'cfg(all())'.runner='all-runner'"
@@ -572,7 +601,7 @@ mod tests {
 
         assert_eq!(
             find_config(
-                Platform::new("x86_64-pc-windows-msvc", TargetFeatures::Unknown).unwrap(),
+                Platform::new("x86_64-pc-windows-gnu", TargetFeatures::Unknown).unwrap(),
                 &[
                     "target.'cfg(all())'.runner='./all-runner'",
                     "target.'cfg(windows)'.runner='windows-runner'",
@@ -587,6 +616,54 @@ mod tests {
                     source: CargoConfigSource::CliOption,
                     target_table: "cfg(all())".into()
                 },
+            }),
+        );
+
+        // The runner for the exact triple takes precedence in either order.
+        let exact = "target.x86_64-pc-windows-gnu.runner='exact-runner'";
+        let cfg = "target.'cfg(windows)'.runner='windows-runner'";
+        for cli_configs in [[exact, cfg], [cfg, exact]] {
+            assert_eq!(
+                find_config(
+                    Platform::new("x86_64-pc-windows-gnu", TargetFeatures::Unknown).unwrap(),
+                    &cli_configs,
+                    &dir_path,
+                    &dir_path,
+                ),
+                Some(PlatformRunner {
+                    runner_binary: "exact-runner".into(),
+                    args: vec![],
+                    source: PlatformRunnerSource::CargoConfig {
+                        source: CargoConfigSource::CliOption,
+                        target_table: "x86_64-pc-windows-gnu".into()
+                    },
+                }),
+                "for --config arguments {cli_configs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_find_config_env_over_cfg() {
+        let dir = setup_temp_dir().unwrap();
+        let dir_path = dir.path().canonicalize_utf8().unwrap();
+        let platform = Platform::new("x86_64-pc-windows-gnu", TargetFeatures::Unknown).unwrap();
+        let env_var = PlatformRunner::runner_env_var(&platform);
+        // SAFETY:
+        // https://nexte.st/docs/configuration/env-vars/#altering-the-environment-within-tests
+        unsafe { std::env::set_var(&env_var, "env-runner") };
+
+        assert_eq!(
+            find_config(
+                platform,
+                &["target.'cfg(windows)'.runner='windows-runner'"],
+                &dir_path,
+                &dir_path,
+            ),
+            Some(PlatformRunner {
+                runner_binary: "env-runner".into(),
+                args: vec![],
+                source: PlatformRunnerSource::Env(env_var),
             }),
         );
     }
