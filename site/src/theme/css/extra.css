@@ -16,6 +16,11 @@
     color: var(--nextest-teal);
 }
 
+.md-nav--primary .md-nav__item .md-nav__link--active {
+    color: var(--nextest-teal);
+    background: color-mix(in srgb, var(--nextest-teal) 12%, transparent);
+}
+
 .md-status--experimental::after {
     mask-image: var(--md-status--experimental);
     -webkit-mask-image: var(--md-status--experimental);
