@@ -66,6 +66,27 @@ pub(super) fn setup_temp_dir() -> Result<Utf8TempDir> {
     Ok(dir)
 }
 
+/// Writes a `.cargo` directory populated with the given files, for exercising `include`
+/// resolution. Each entry is a path relative to the `.cargo` directory and its contents.
+pub(super) fn setup_include_dir(files: &[(&str, &str)]) -> Result<Utf8TempDir> {
+    let dir = camino_tempfile::Builder::new()
+        .tempdir()
+        .wrap_err("error creating tempdir")?;
+
+    let cargo_dir = dir.path().join(".cargo");
+    std::fs::create_dir_all(&cargo_dir).wrap_err("error creating .cargo subdir")?;
+
+    for (name, contents) in files {
+        let path = cargo_dir.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).wrap_err("error creating include subdir")?;
+        }
+        std::fs::write(&path, contents).wrap_err("error writing included config")?;
+    }
+
+    Ok(dir)
+}
+
 impl TargetTriple {
     /// Creates an x86_64-unknown-linux-gnu [`TargetTriple`]. Useful for testing.
     pub(crate) fn x86_64_unknown_linux_gnu() -> Self {
