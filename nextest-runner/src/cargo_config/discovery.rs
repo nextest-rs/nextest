@@ -277,9 +277,11 @@ fn parse_cli_config(config_str: &str) -> Result<CargoConfig, CargoConfigError> {
             error,
         })?;
 
-    // Note: environment variables parsed from CLI configs can't be relative. However, this isn't
-    // necessary to check because the only way to specify that is as an inline table, which is
-    // rejected above.
+    // A single --config KEY=VALUE option can't set both `value` and `relative`
+    // for an environment variable, because that requires an inline table, which
+    // is rejected above. The variable can still inherit `relative` from a
+    // config lower in precedence -- EnvironmentMap::apply_env handles that
+    // case.
 
     Ok(cargo_config)
 }
