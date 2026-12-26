@@ -77,8 +77,8 @@ layers:
               amount: 2
               height: 1.15
           font:
-              family: Inter
-              style: Bold
+              family: Figtree
+              style: Medium
 
     - size: { width: 160, height: 12 }
       offset: { x: 128, y: 786 }
