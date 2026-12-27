@@ -50,7 +50,8 @@ pub use display::{
 };
 pub use format::{
     BUILD_SCOPE_JSON_PATH, BuildKind, CARGO_METADATA_JSON_PATH, OutputDict,
-    PORTABLE_MANIFEST_FILE_NAME, PortableRecordingFormatVersion,
+    PORTABLE_MANIFEST_FILE_NAME, PortableRecordingFormatMajorVersion,
+    PortableRecordingFormatMinorVersion, PortableRecordingFormatVersion,
     PortableRecordingVersionIncompatibility, RECORD_OPTS_JSON_PATH, RERUN_INFO_JSON_PATH,
     RUN_LOG_FILE_NAME, RecordedBuildScope, RerunInfo, RerunRootInfo, RerunTestSuiteInfo,
     RunsJsonFormatVersion, RunsJsonWritePermission, STDERR_DICT_PATH, STDOUT_DICT_PATH,
@@ -84,6 +85,6 @@ pub use store::{
 };
 pub use summary::{
     CoreEventKind, OutputEventKind, OutputFileName, RecordOpts, StressConditionSummary,
-    StressIndexSummary, TestEventKindSummary, TestEventSummary, ZipStoreOutput,
-    ZipStoreOutputDescription,
+    StressIndexSummary, TestEventKindSummary, TestEventSummary, TestsNotSeenSummary,
+    ZipStoreOutput, ZipStoreOutputDescription,
 };

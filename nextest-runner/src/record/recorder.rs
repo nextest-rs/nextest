@@ -15,6 +15,7 @@ use super::{
         RUN_LOG_FILE_NAME, STDERR_DICT_PATH, STDOUT_DICT_PATH, STORE_ZIP_FILE_NAME,
         TEST_LIST_JSON_PATH, stored_file_options, zstd_file_options,
     },
+    store::ComponentSizes,
     summary::{
         OutputEventKind, OutputFileName, OutputKind, RecordOpts, TestEventKindSummary,
         TestEventSummary, ZipStoreOutput, ZipStoreOutputDescription,
@@ -411,17 +412,6 @@ impl StoreWriter {
             entries,
         })
     }
-}
-
-/// Compressed and uncompressed sizes for a single component (log or store).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ComponentSizes {
-    /// Compressed size in bytes.
-    pub compressed: u64,
-    /// Uncompressed size in bytes.
-    pub uncompressed: u64,
-    /// Number of entries (records for log, files for store).
-    pub entries: u64,
 }
 
 /// Compressed and uncompressed sizes for storage, broken down by component.

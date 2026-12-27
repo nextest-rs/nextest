@@ -14,7 +14,9 @@ pub use expression::{
     BinaryQuery, CompiledExpr, EvalContext, Filterset, FiltersetKind, FiltersetLeaf, GroupLookup,
     KnownGroups, NameMatcher, ParseContext, TestQuery,
 };
-pub use parsing::{ParsedExpr, ParsedLeaf};
+pub use parsing::{
+    AndOperator, DifferenceOperator, GenericGlob, NotOperator, OrOperator, ParsedExpr, ParsedLeaf,
+};
 
 /// The canonical filterset DSL reference.
 ///

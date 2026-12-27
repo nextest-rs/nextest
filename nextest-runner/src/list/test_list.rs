@@ -6,7 +6,7 @@ use crate::{
     cargo_config::EnvironmentMap,
     config::{
         core::EvaluatableProfile,
-        overrides::{ListSettings, TestSettings, group_membership::PrecomputedGroupMembership},
+        overrides::{ListSettings, PrecomputedGroupMembership, TestSettings},
         scripts::{ScriptCommandEnvMap, WrapperScriptConfig, WrapperScriptTargetRunner},
     },
     double_spawn::DoubleSpawnInfo,

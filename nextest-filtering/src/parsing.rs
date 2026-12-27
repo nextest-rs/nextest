@@ -32,7 +32,7 @@ use crate::{
     errors::*,
     expression::{ExprFrame, Wrapped},
 };
-pub(crate) use glob::GenericGlob;
+pub use glob::GenericGlob;
 pub(crate) use unicode_string::DisplayParsedString;
 
 pub(crate) type Span<'a> = winnow::Stateful<LocatingSlice<&'a str>, State<'a>>;

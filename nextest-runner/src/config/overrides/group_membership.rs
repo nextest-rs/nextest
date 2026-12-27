@@ -22,7 +22,7 @@ use std::{collections::HashMap, fmt};
 /// implements [`GroupLookup`] to resolve `group()` predicates in CLI
 /// filtersets.
 ///
-/// [`EvaluatableProfile::precompute_group_memberships`]: crate::config::EvaluatableProfile::precompute_group_memberships
+/// [`EvaluatableProfile::precompute_group_memberships`]: crate::config::core::EvaluatableProfile::precompute_group_memberships
 pub struct PrecomputedGroupMembership {
     /// Map from test identity to the assigned test group. Tests not
     /// present in this map are implicitly in `@global`.

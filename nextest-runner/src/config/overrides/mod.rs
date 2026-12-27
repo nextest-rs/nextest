@@ -3,7 +3,8 @@
 
 //! Support for per-test settings and overrides.
 
-pub(crate) mod group_membership;
+mod group_membership;
 mod imp;
 
+pub use group_membership::PrecomputedGroupMembership;
 pub use imp::*;
