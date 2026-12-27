@@ -548,6 +548,72 @@ fn test_target_dir() {
 }
 
 #[test]
+fn test_list_binaries_only_after_build() {
+    let env_info = set_env_vars_for_test();
+
+    let p = TempProject::new(&env_info).unwrap();
+    save_binaries_metadata(&env_info, &p);
+
+    let output = CargoNextestCli::for_test(&env_info)
+        .args([
+            "--manifest-path",
+            p.manifest_path().as_str(),
+            "list",
+            "--binaries-metadata",
+            p.binaries_metadata_path().as_str(),
+            "--message-format",
+            "json",
+            "--list-type",
+            "binaries-only",
+        ])
+        .output();
+
+    check_list_binaries_output(&output.stdout);
+}
+
+/// Version checks are still performed for binaries-only lists, which take a fast path that
+/// doesn't load the full config.
+#[test]
+fn test_list_binaries_only_version_check() {
+    let env_info = set_env_vars_for_test();
+
+    let p = TempProject::new(&env_info).unwrap();
+    save_binaries_metadata(&env_info, &p);
+
+    std::fs::write(
+        p.workspace_root().join(".config/nextest.toml"),
+        r#"
+nextest-version = "0.9.9999"
+"#,
+    )
+    .unwrap();
+
+    let output = CargoNextestCli::for_test(&env_info)
+        .args([
+            "--manifest-path",
+            p.manifest_path().as_str(),
+            "list",
+            "--binaries-metadata",
+            p.binaries_metadata_path().as_str(),
+            "--message-format",
+            "json",
+            "--list-type",
+            "binaries-only",
+        ])
+        .env("__NEXTEST_TEST_VERSION", "0.9.100")
+        .unchecked(true)
+        .output();
+
+    assert_eq!(
+        output.exit_status.code(),
+        Some(NextestExitCode::REQUIRED_VERSION_NOT_MET),
+        "expected REQUIRED_VERSION_NOT_MET exit code, got {:?}\nstderr: {}",
+        output.exit_status.code(),
+        output.stderr_as_str()
+    );
+}
+
+#[test]
 fn test_list_full_after_build() {
     let env_info = set_env_vars_for_test();
 
