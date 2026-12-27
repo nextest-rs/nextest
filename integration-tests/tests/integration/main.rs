@@ -1465,6 +1465,20 @@ fn test_run_from_archive_with_no_includes() {
             .symlink_metadata()
             .map(|_| panic!("file {path} must not be included in the archive"));
     }
+
+    // Cargo creates this directory while building tests, so it must exist, but
+    // its contents must not be archived.
+    let tmpdir_entries: Vec<_> = extracted_target
+        .join(CARGO_TMPDIR)
+        .read_dir_utf8()
+        .expect("CARGO_TARGET_TMPDIR exists after extraction")
+        .map(|entry| entry.unwrap().into_path())
+        .collect();
+    assert_eq!(
+        tmpdir_entries,
+        Vec::<Utf8PathBuf>::new(),
+        "CARGO_TARGET_TMPDIR is empty"
+    );
 }
 
 #[test]
@@ -1729,6 +1743,10 @@ const EXCLUDED_PATH: &str =
 const DIR_AT_DEPTH_0: &str = "depth-0-dir";
 const UDS_PATH: &str = "uds.sock";
 
+/// `CARGO_TARGET_TMPDIR`, relative to the target directory.
+const CARGO_TMPDIR: &str = "tmp";
+const CARGO_TMPDIR_FILE: &str = "tmp/scratch.txt";
+
 const TOP_LEVEL_FILE: &str = "top-level-file.txt";
 const TOP_LEVEL_DIR: &str = "top-level-dir";
 const TOP_LEVEL_DIR_OTHER_FILE: &str = "top-level-dir/other-file.txt";
@@ -1807,6 +1825,9 @@ fn create_archive_with_args(
     let top_level_dir_other_file = p.target_dir().join(TOP_LEVEL_DIR_OTHER_FILE);
     std::fs::create_dir(top_level_dir).unwrap();
     std::fs::write(top_level_dir_other_file, "a test string").unwrap();
+
+    std::fs::create_dir_all(p.target_dir().join(CARGO_TMPDIR)).unwrap();
+    std::fs::write(p.target_dir().join(CARGO_TMPDIR_FILE), "a test string").unwrap();
 
     #[cfg(unix)]
     create_include_symlinks(p.target_dir());

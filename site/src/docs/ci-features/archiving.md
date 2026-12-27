@@ -125,6 +125,11 @@ By default, archives are extracted to a temporary directory, and nextest remaps 
 target directory. To specify the directory archives should be extracted to, use the `--extract-to`
 option.
 
+Archives don't include the contents of [`CARGO_TARGET_TMPDIR`](https://doc.rust-lang.org/cargo/reference/environment-variables.html#environment-variables-cargo-sets-for-crates),
+but nextest creates an empty directory for it within the extracted target directory. Cargo sets
+`CARGO_TARGET_TMPDIR` at build time, so tests that use it need the archive to be extracted such that
+the target directory is at the same path as on the build machine.
+
 ### Specifying a new location for the source code
 
 By default, nextest expects the workspace's source code to be in the same location on both the build and target machines. To specify a new location for the workspace, use the `--workspace-remap <path-to-workspace-root>` option with the `list` or `run` commands.

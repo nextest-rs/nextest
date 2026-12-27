@@ -199,6 +199,18 @@ impl RustBuildMeta<TestListState> {
 }
 
 impl<State> RustBuildMeta<State> {
+    /// Returns the directories Cargo exposes to integration tests and
+    /// benchmarks as `CARGO_TARGET_TMPDIR`, relative to the build directory.
+    ///
+    /// Cargo creates one of these per platform being built for, next to the
+    /// profile directories: `[<triple>/]tmp`.
+    pub(crate) fn cargo_target_tmpdirs(&self) -> BTreeSet<Utf8PathBuf> {
+        self.base_output_directories
+            .iter()
+            .filter_map(|base_output| Some(base_output.parent()?.join("tmp")))
+            .collect()
+    }
+
     /// Creates a `RustBuildMeta` from a serializable summary.
     pub fn from_summary(summary: RustBuildMetaSummary) -> Result<Self, RustBuildMetaParseError> {
         let build_platforms = if let Some(summary) = summary.platforms {
@@ -697,6 +709,40 @@ mod tests {
                 Utf8PathBuf::from("/fake/rustc/host/libdir"),
             ],
         );
+    }
+
+    #[test]
+    fn test_cargo_target_tmpdirs() {
+        let cases: &[(&[&str], &[&str])] = &[
+            (&[], &[]),
+            (&["debug"], &["tmp"]),
+            // The directory is shared between profiles.
+            (&["debug", "release"], &["tmp"]),
+            (
+                &["aarch64-unknown-linux-gnu/debug"],
+                &["aarch64-unknown-linux-gnu/tmp"],
+            ),
+            // With --target, proc-macro tests are still built for the host.
+            (
+                &["aarch64-unknown-linux-gnu/debug", "debug"],
+                &["aarch64-unknown-linux-gnu/tmp", "tmp"],
+            ),
+        ];
+
+        for (base_output_directories, expected) in cases {
+            let rust_build_meta = RustBuildMeta {
+                base_output_directories: base_output_directories
+                    .iter()
+                    .map(Utf8PathBuf::from)
+                    .collect(),
+                ..RustBuildMeta::empty()
+            };
+            assert_eq!(
+                rust_build_meta.cargo_target_tmpdirs(),
+                expected.iter().map(Utf8PathBuf::from).collect(),
+                "for base output directories {base_output_directories:?}"
+            );
+        }
     }
 
     #[test]
