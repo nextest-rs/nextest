@@ -81,7 +81,7 @@ impl App {
         list_type: ListType,
         show_progress: Option<ShowProgressOpt>,
     ) -> Result<()> {
-        let pcx = ParseContext::new(self.base.graph());
+        let pcx = ParseContext::new(self.base.graph()?);
 
         let (version_only_config, config) = self.base.load_config(&pcx, &BTreeSet::new())?;
         let profile = self.base.load_profile(&config)?;
@@ -199,7 +199,7 @@ impl App {
         show_default: bool,
         groups: Vec<nextest_runner::config::elements::TestGroup>,
     ) -> Result<()> {
-        let pcx = ParseContext::new(self.base.graph());
+        let pcx = ParseContext::new(self.base.graph()?);
         let (version_only_config, config) = self.base.load_config(&pcx, &BTreeSet::new())?;
         let profile = self.base.load_profile(&config)?;
 

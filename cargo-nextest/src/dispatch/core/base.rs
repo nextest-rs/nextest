@@ -9,12 +9,14 @@ use crate::{
     dispatch::{
         EarlyArgs,
         common::ConfigOpts,
-        helpers::{acquire_graph_data, detect_build_platforms, runner_for_target},
+        helpers::{
+            acquire_graph_data, detect_build_platforms, locate_workspace_root, runner_for_target,
+        },
     },
     helpers::{VersionReqKind, log_version_source},
     output::{OutputContext, OutputWriter},
 };
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use guppy::graph::PackageGraph;
 use nextest_filtering::ParseContext;
 use nextest_runner::{
@@ -47,11 +49,9 @@ pub(crate) struct BaseApp {
     pub(crate) early_args: EarlyArgs,
     // TODO: support multiple --target options.
     pub(crate) build_platforms: BuildPlatforms,
-    pub(crate) cargo_metadata_json: Arc<String>,
-    package_graph: Arc<PackageGraph>,
+    graph_data: OnceLock<GraphData>,
     // Potentially remapped workspace root (might not be the same as the graph).
-    pub(crate) workspace_root: Utf8PathBuf,
-    config_paths: ConfigPaths,
+    workspace_info: OnceLock<WorkspaceInfo>,
     manifest_path: Option<Utf8PathBuf>,
     pub(crate) reuse_build: ReuseBuildInfo,
     build_scope: BuildScope,
@@ -62,6 +62,20 @@ pub(crate) struct BaseApp {
     pub(crate) cargo_configs: CargoConfigs,
     double_spawn: OnceLock<DoubleSpawnInfo>,
     target_runner: OnceLock<TargetRunner>,
+}
+
+/// Cargo metadata and the package graph built from it, loaded on demand.
+#[derive(Debug)]
+struct GraphData {
+    cargo_metadata_json: Arc<String>,
+    package_graph: Arc<PackageGraph>,
+}
+
+/// The workspace root and the configuration paths for it, loaded on demand.
+#[derive(Debug)]
+struct WorkspaceInfo {
+    workspace_root: Utf8PathBuf,
+    config_paths: ConfigPaths,
 }
 
 impl BaseApp {
@@ -86,35 +100,33 @@ impl BaseApp {
             None => detect_build_platforms(&cargo_configs, cargo_settings.target.as_deref())?,
         };
 
-        let (cargo_metadata_json, package_graph) = match reuse_build.cargo_metadata() {
-            Some(m) => (m.json.clone(), m.graph.clone()),
-            None => {
-                let json = acquire_graph_data(
-                    manifest_path.as_deref(),
-                    cargo_settings.target_dir.as_deref(),
-                    &cargo_settings,
-                    &build_platforms,
-                    output,
-                )?;
-                let graph = PackageGraph::from_json(&json)
-                    .map_err(|err| ExpectedError::cargo_metadata_parse_error(None, err))?;
-                (Arc::new(json), Arc::new(graph))
-            }
-        };
+        // Reused Cargo metadata already contains a parsed package graph, so use it right away.
+        // Otherwise, acquire metadata (and build the graph) lazily, only if a command needs it.
+        let graph_data = OnceLock::new();
+        if let Some(m) = reuse_build.cargo_metadata() {
+            graph_data
+                .set(GraphData {
+                    cargo_metadata_json: m.json.clone(),
+                    package_graph: m.graph.clone(),
+                })
+                .expect("graph data should only be initialized once");
+        }
 
-        // How `--cargo-metadata` interacts with the build scope.
-        let manifest_path = if reuse_build.cargo_metadata.is_some() {
-            if reuse_build.binaries_metadata.is_some() {
+        // How `--cargo-metadata` interacts with the build scope. The package graph is already
+        // available from the reused metadata, so this doesn't require any new work.
+        let manifest_path = match reuse_build.cargo_metadata() {
+            Some(m) if reuse_build.binaries_metadata.is_some() => {
                 // No fresh build (binaries reused): anchor to the workspace root.
-                Some(package_graph.workspace().root().join("Cargo.toml"))
-            } else {
+                Some(m.graph.workspace().root().join("Cargo.toml"))
+            }
+            Some(m) => {
                 // Anchor the build at the metadata's default members.
                 //
                 // This sets only the *package* scope; target (`--lib`/`--test`)
                 // and feature selection still compose with it, and an explicit
                 // `-p` / `--workspace` overrides the package at the manifest
                 // path the usual way.
-                let mut members = package_graph.workspace().default_members();
+                let mut members = m.graph.workspace().default_members();
                 match (members.next(), members.next()) {
                     // Exactly one default member: build just that one.
                     (Some(only), None) => Some(only.manifest_path().to_owned()),
@@ -122,47 +134,20 @@ impl BaseApp {
                     // member set for the workspace (which could be the whole
                     // workspace, if workspace.default-members isn't defined in
                     // Cargo.toml). Anchor the build at the root.
-                    _ => Some(package_graph.workspace().root().join("Cargo.toml")),
+                    _ => Some(m.graph.workspace().root().join("Cargo.toml")),
                 }
             }
-        } else {
-            manifest_path
+            None => manifest_path,
         };
 
-        let workspace_root = match reuse_build.workspace_remap() {
-            Some(path) => path.to_owned(),
-            _ => package_graph.workspace().root().to_owned(),
-        };
-
-        let root_manifest_path = workspace_root.join("Cargo.toml");
-        if !root_manifest_path.exists() {
-            // This doesn't happen in normal use, but is a common situation if the build is being
-            // reused.
-            let reuse_build_kind = if reuse_build.workspace_remap().is_some() {
-                ReuseBuildKind::ReuseWithWorkspaceRemap { workspace_root }
-            } else if reuse_build.is_active() {
-                ReuseBuildKind::Reuse
-            } else {
-                ReuseBuildKind::Normal
-            };
-
-            return Err(ExpectedError::RootManifestNotFound {
-                path: root_manifest_path,
-                reuse_build_kind,
-            });
-        }
-
-        let config_paths = ConfigPaths::capture(&workspace_root)?;
         let current_version = current_version();
 
-        Ok(Self {
+        let app = Self {
             output,
             early_args,
             build_platforms,
-            cargo_metadata_json,
-            package_graph,
-            workspace_root,
-            config_paths,
+            graph_data,
+            workspace_info: OnceLock::new(),
             reuse_build,
             manifest_path,
             build_scope,
@@ -173,7 +158,15 @@ impl BaseApp {
 
             double_spawn: OnceLock::new(),
             target_runner: OnceLock::new(),
-        })
+        };
+
+        if app.reuse_build.cargo_metadata.is_some() {
+            // Cargo metadata is already available from the reused build, so resolve and validate
+            // the workspace root right away (this is cheap and matches earlier behavior).
+            app.workspace_info()?;
+        }
+
+        Ok(app)
     }
 
     pub(crate) fn load_config(
@@ -181,11 +174,30 @@ impl BaseApp {
         pcx: &ParseContext<'_>,
         required_experimental: &BTreeSet<ConfigExperimental>,
     ) -> Result<(VersionOnlyConfig, NextestConfig)> {
+        let version_only_config = self.load_version_only_config(required_experimental)?;
+        let config = self.config_opts.make_config(
+            self.config_paths()?,
+            pcx,
+            version_only_config.experimental().known(),
+            self.output,
+        )?;
+
+        Ok((version_only_config, config))
+    }
+
+    /// Loads the version-related configuration and validates experimental features.
+    ///
+    /// This is the subset of configuration that is needed before the full config can be parsed.
+    /// Commands that don't depend on profiles or other compiled configuration only need this
+    /// much.
+    pub(crate) fn load_version_only_config(
+        &self,
+        required_experimental: &BTreeSet<ConfigExperimental>,
+    ) -> Result<VersionOnlyConfig> {
         // Load the version-only config first to avoid incompatibilities with parsing the rest of
         // the config.
-        let version_only_config = self
-            .config_opts
-            .make_version_only_config(&self.config_paths)?;
+        let config_paths = self.config_paths()?;
+        let version_only_config = self.config_opts.make_version_only_config(config_paths)?;
         self.check_version_config_initial(version_only_config.nextest_version())?;
 
         // Check for unknown experimental features after the version check. This ensures that if
@@ -204,11 +216,10 @@ impl BaseApp {
 
         if !missing.is_empty() {
             let config_file = match &self.config_opts.config_file {
-                Some(path) => self
-                    .config_paths
+                Some(path) => config_paths
                     .resolve_input(path)
                     .map_err(ConfigParseError::from)?,
-                None => self.config_paths.shared_config(),
+                None => config_paths.shared_config(),
             };
             return Err(ExpectedError::ConfigExperimentalFeaturesNotEnabled {
                 config_file,
@@ -227,14 +238,7 @@ impl BaseApp {
             );
         }
 
-        let config = self.config_opts.make_config(
-            &self.config_paths,
-            pcx,
-            version_only_config.experimental().known(),
-            self.output,
-        )?;
-
-        Ok((version_only_config, config))
+        Ok(version_only_config)
     }
 
     fn check_version_config_initial(&self, version_cfg: &NextestVersionConfig) -> Result<()> {
@@ -445,7 +449,7 @@ impl BaseApp {
         let binary_list = self.cargo_settings.compute_binary_list(
             cargo_command,
             build_scope.scope(),
-            self.graph(),
+            self.graph()?,
             self.manifest_path.as_deref(),
             self.output,
             self.build_platforms.clone(),
@@ -454,9 +458,102 @@ impl BaseApp {
         Ok((Arc::new(binary_list), BuildKind::Cargo))
     }
 
-    #[inline]
-    pub(crate) fn graph(&self) -> &PackageGraph {
-        &self.package_graph
+    /// Returns the package graph, acquiring Cargo metadata if it hasn't been loaded yet.
+    pub(crate) fn graph(&self) -> Result<&PackageGraph> {
+        Ok(&self.graph_data()?.package_graph)
+    }
+
+    /// Returns the raw Cargo metadata JSON.
+    pub(crate) fn cargo_metadata_json(&self) -> Result<&Arc<String>> {
+        Ok(&self.graph_data()?.cargo_metadata_json)
+    }
+
+    /// Returns the workspace root, locating it if it hasn't been resolved yet.
+    pub(crate) fn workspace_root(&self) -> Result<&Utf8PathBuf> {
+        Ok(&self.workspace_info()?.workspace_root)
+    }
+
+    /// Returns the configuration paths for the workspace, capturing them if they haven't been
+    /// captured yet.
+    pub(crate) fn config_paths(&self) -> Result<&ConfigPaths> {
+        Ok(&self.workspace_info()?.config_paths)
+    }
+
+    fn graph_data(&self) -> Result<&GraphData> {
+        if let Some(graph_data) = self.graph_data.get() {
+            return Ok(graph_data);
+        }
+
+        let json = acquire_graph_data(
+            self.manifest_path.as_deref(),
+            self.cargo_settings.target_dir.as_deref(),
+            &self.cargo_settings,
+            &self.build_platforms,
+            self.output,
+        )?;
+        let graph = PackageGraph::from_json(&json)
+            .map_err(|err| ExpectedError::cargo_metadata_parse_error(None, err))?;
+        let _ = self.graph_data.set(GraphData {
+            cargo_metadata_json: Arc::new(json),
+            package_graph: Arc::new(graph),
+        });
+        Ok(self
+            .graph_data
+            .get()
+            .expect("graph data should be initialized"))
+    }
+
+    fn workspace_info(&self) -> Result<&WorkspaceInfo> {
+        if let Some(workspace_info) = self.workspace_info.get() {
+            return Ok(workspace_info);
+        }
+
+        let workspace_root = match self.reuse_build.workspace_remap() {
+            Some(path) => path.to_owned(),
+            None => match self.graph_data.get() {
+                Some(graph_data) => graph_data.package_graph.workspace().root().to_owned(),
+                None if self.reuse_build.binaries_metadata().is_some() => {
+                    // The binary list is being reused and no package graph is needed, so don't
+                    // run `cargo metadata` just to find the workspace root.
+                    locate_workspace_root(self.manifest_path.as_deref(), self.output)?
+                }
+                None => self.graph()?.workspace().root().to_owned(),
+            },
+        };
+        self.check_root_manifest_path(&workspace_root)?;
+        let config_paths = ConfigPaths::capture(&workspace_root)?;
+        let _ = self.workspace_info.set(WorkspaceInfo {
+            workspace_root,
+            config_paths,
+        });
+        Ok(self
+            .workspace_info
+            .get()
+            .expect("workspace info should be initialized"))
+    }
+
+    fn check_root_manifest_path(&self, workspace_root: &Utf8Path) -> Result<()> {
+        let root_manifest_path = workspace_root.join("Cargo.toml");
+        if !root_manifest_path.exists() {
+            // This doesn't happen in normal use, but is a common situation if the build is being
+            // reused.
+            let reuse_build_kind = if self.reuse_build.workspace_remap().is_some() {
+                ReuseBuildKind::ReuseWithWorkspaceRemap {
+                    workspace_root: workspace_root.to_owned(),
+                }
+            } else if self.reuse_build.is_active() {
+                ReuseBuildKind::Reuse
+            } else {
+                ReuseBuildKind::Normal
+            };
+
+            return Err(ExpectedError::RootManifestNotFound {
+                path: root_manifest_path,
+                reuse_build_kind,
+            });
+        }
+
+        Ok(())
     }
 
     pub(crate) fn load_profile<'cfg>(
