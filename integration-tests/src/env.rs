@@ -14,6 +14,8 @@ pub struct TestEnvInfo {
     pub fake_interceptor_bin: Utf8PathBuf,
     /// Path to the rustc_shim binary.
     pub rustc_shim_bin: Utf8PathBuf,
+    /// Path to the cargo-shim binary.
+    pub cargo_shim_bin: Utf8PathBuf,
     /// Path to the passthrough binary.
     pub passthrough_bin: Utf8PathBuf,
     /// Path to the grab_foreground binary (Unix only).
@@ -53,6 +55,9 @@ pub fn set_env_vars_for_test() -> TestEnvInfo {
     let rustc_shim_bin: Utf8PathBuf = std::env::var("NEXTEST_BIN_EXE_rustc_shim")
         .expect("NEXTEST_BIN_EXE_rustc_shim should be set")
         .into();
+    let cargo_shim_bin: Utf8PathBuf = std::env::var("NEXTEST_BIN_EXE_cargo_shim")
+        .expect("NEXTEST_BIN_EXE_cargo_shim should be set")
+        .into();
     let passthrough_bin: Utf8PathBuf = std::env::var("NEXTEST_BIN_EXE_passthrough")
         .expect("NEXTEST_BIN_EXE_passthrough should be set")
         .into();
@@ -75,6 +80,7 @@ pub fn set_env_vars_for_test() -> TestEnvInfo {
         cargo_nextest_dup_bin,
         fake_interceptor_bin,
         rustc_shim_bin,
+        cargo_shim_bin,
         passthrough_bin,
         #[cfg(unix)]
         grab_foreground_bin,

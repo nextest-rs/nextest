@@ -43,6 +43,7 @@ use std::{
     fs::{self, File},
     io::Write,
     num::NonZero,
+    process::Command,
 };
 use target_spec::{Platform, summaries::TargetFeaturesSummary};
 
@@ -52,6 +53,7 @@ mod config_paths;
 mod fixtures;
 mod interceptor;
 mod large_alloc;
+mod lazy_metadata;
 mod list_progress;
 mod record_replay;
 #[cfg(unix)]
@@ -384,6 +386,30 @@ fn test_list_full() {
 
     check_list_full_output(&output.stdout, None);
 
+    // Run without `--no-pager` so the full-list pager decision is exercised.
+    // Standard output is captured, so request_pager falls back to terminal output.
+    let output = Command::new(&env_info.cargo_nextest_dup_bin)
+        .args([
+            "nextest",
+            "--manifest-path",
+            p.manifest_path().as_str(),
+            "list",
+            "--workspace",
+            "--all-targets",
+            "--message-format",
+            "json",
+            "--list-type",
+            "full",
+        ])
+        .output()
+        .expect("nextest should run");
+    assert!(
+        output.status.success(),
+        "nextest list failed: {}",
+        String::from_utf8_lossy(&output.stderr),
+    );
+    check_list_full_output(&output.stdout, None);
+
     // Test oneline format: output should be one test per line with format "binary_id test_name".
     let output = CargoNextestCli::for_test(&env_info)
         .args([
@@ -436,6 +462,31 @@ fn test_list_binaries_only() {
         .output();
 
     check_list_binaries_output(&output.stdout);
+
+    // Run without `--no-pager` so the binaries-only pager path is exercised.
+    // Standard output is captured, so request_pager falls back to terminal output.
+    let output = Command::new(&env_info.cargo_nextest_dup_bin)
+        .args([
+            "nextest",
+            "--manifest-path",
+            p.manifest_path().as_str(),
+            "list",
+            "--workspace",
+            "--all-targets",
+            "--message-format",
+            "oneline",
+            "--list-type",
+            "binaries-only",
+        ])
+        .output()
+        .expect("nextest should run");
+    assert!(
+        output.status.success(),
+        "nextest list failed: {}",
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let stdout = std::str::from_utf8(&output.stdout).expect("oneline output should be UTF-8");
+    check_list_oneline_binaries_output(stdout);
 
     // Check error messages for unknown binary IDs.
     let output = CargoNextestCli::for_test(&env_info)

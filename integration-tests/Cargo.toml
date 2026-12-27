@@ -19,6 +19,10 @@ name = "rustc-shim"
 path = "test-helpers/rustc-shim.rs"
 
 [[bin]]
+name = "cargo-shim"
+path = "test-helpers/cargo-shim.rs"
+
+[[bin]]
 name = "fake-interceptor"
 path = "test-helpers/fake-interceptor.rs"
 

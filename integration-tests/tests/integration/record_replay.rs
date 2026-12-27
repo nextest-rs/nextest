@@ -1197,6 +1197,7 @@ fn test_concurrent_access() {
     let cargo_nextest_dup_bin = env_info.cargo_nextest_dup_bin.clone();
     let fake_interceptor_bin = env_info.fake_interceptor_bin.clone();
     let rustc_shim_bin = env_info.rustc_shim_bin.clone();
+    let cargo_shim_bin = env_info.cargo_shim_bin.clone();
     let passthrough_bin = env_info.passthrough_bin.clone();
     #[cfg(unix)]
     let grab_foreground_bin = env_info.grab_foreground_bin.clone();
@@ -1209,6 +1210,7 @@ fn test_concurrent_access() {
             let cargo_nextest_dup_bin = cargo_nextest_dup_bin.clone();
             let fake_interceptor_bin = fake_interceptor_bin.clone();
             let rustc_shim_bin = rustc_shim_bin.clone();
+            let cargo_shim_bin = cargo_shim_bin.clone();
             let passthrough_bin = passthrough_bin.clone();
             #[cfg(unix)]
             let grab_foreground_bin = grab_foreground_bin.clone();
@@ -1218,6 +1220,7 @@ fn test_concurrent_access() {
                     cargo_nextest_dup_bin,
                     fake_interceptor_bin,
                     rustc_shim_bin,
+                    cargo_shim_bin,
                     passthrough_bin,
                     #[cfg(unix)]
                     grab_foreground_bin,
