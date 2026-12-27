@@ -83,6 +83,7 @@ libtest-mimic.workspace = true
 nextest-metadata.workspace = true
 nextest-runner.workspace = true
 pathdiff.workspace = true
+proptest.workspace = true
 quick-junit.workspace = true
 regex.workspace = true
 swrite.workspace = true

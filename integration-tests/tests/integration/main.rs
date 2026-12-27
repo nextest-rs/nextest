@@ -46,6 +46,7 @@ use std::{
 };
 use target_spec::{Platform, summaries::TargetFeaturesSummary};
 
+mod binaries_only_proptest;
 mod cargo_message_format;
 mod config_paths;
 mod fixtures;
