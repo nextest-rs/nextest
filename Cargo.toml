@@ -87,7 +87,7 @@ is_ci = "1.2.0"
 itertools = "0.15.0"
 jiff = "1.1.1"
 jsonschema = "0.58.6"
-libc = "0.2.191"
+libc = "0.2.192"
 libtest-mimic = "0.8.2"
 locked-tripwire = { version = "0.1.0", features = ["nextest"] }
 maplit = "1.0.2"
