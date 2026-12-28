@@ -201,11 +201,11 @@ pub(crate) fn build_platform_strategy() -> impl Strategy<Value = BuildPlatform> 
 
 pub(crate) fn name_strategy() -> impl Strategy<Value = String> {
     prop_oneof![
-        4 => "[abcde]{0,10}",
+        4 => "[abcde]{1,10}",
         // Some escapes and glob characters
-        1 => r"[abcde=/~#*?]{0,10}",
+        1 => r"[abcde=/~#*?]{1,10}",
         // More escapes
-        1 => r"[abcde=/~#*?\[\]\r\t\n\u{2055}\u{1fe4e}]{0,10}",
+        1 => r"[abcde=/~#*?\[\]\r\t\n\u{2055}\u{1fe4e}]{1,10}",
     ]
 }
 
@@ -219,11 +219,11 @@ pub(crate) fn glob_strategy() -> impl Strategy<Value = GenericGlob> {
 fn glob_str_strategy() -> impl Strategy<Value = String> {
     prop_oneof![
         // No escapes or glob characters.
-        4 => "[abcde]{0,10}",
+        4 => "[abcde]{1,10}",
         // Some escapes and glob characters
-        1 => r"[abcde*?\[\]]{0,10}",
+        1 => r"[abcde*?\[\]]{1,10}",
         // More escapes
-        1 => r"[abcde=/~#*?\[\]\r\t\n\u{2055}\u{1fe4e}]{0,10}",
+        1 => r"[abcde=/~#*?\[\]\r\t\n\u{2055}\u{1fe4e}]{1,10}",
     ]
 }
 

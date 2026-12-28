@@ -135,8 +135,11 @@ impl ParsedExpr {
         let mut errors = Vec::new();
         let span = new_span(input, &mut errors);
         match parse(span).unwrap() {
-            ExprResult::Valid(expr) => Ok(expr),
-            ExprResult::Error => Err(errors),
+            // The parser recovers from some errors and still produces an
+            // expression; those errors must not be silently dropped.
+            // (Filterset::parse checks for them in the same way.)
+            ExprResult::Valid(expr) if errors.is_empty() => Ok(expr),
+            ExprResult::Valid(_) | ExprResult::Error => Err(errors),
         }
     }
 
@@ -1796,6 +1799,25 @@ mod tests {
         assert_eq!(1, errors.len());
         let error = errors.remove(0);
         assert_error!(error, ExpectedCloseRegex, 12, 0);
+    }
+
+    #[test]
+    fn test_parse_rejects_recovered_errors() {
+        // Each of these recovers to a valid expression internally, but
+        // ParsedExpr::parse must still report the error.
+        for src in [
+            "all(aaa)",
+            "default(bar)",
+            "test(foo,bar)",
+            "test(foo",
+            "test(foo) junk",
+            "all(",
+        ] {
+            let errors = ParsedExpr::parse(src)
+                .expect_err(&format!("{src:?} should not parse successfully"));
+            assert!(!errors.is_empty(), "{src:?} should report errors");
+        }
+        assert!(ParsedExpr::parse("test(foo)").is_ok());
     }
 
     #[test]
