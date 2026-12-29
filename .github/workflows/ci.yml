@@ -91,7 +91,9 @@ jobs:
     runs-on: >-
       ${{
         github.repository == 'nextest-rs/nextest' && (
-          (matrix.os == 'macos-latest' && 'namespace-profile-nextest-macos')
+          (matrix.os == 'ubuntu-latest' && 'namespace-profile-nextest-linux-amd64')
+          || (matrix.os == 'ubuntu-24.04-arm' && 'namespace-profile-nextest-linux-arm64')
+          || (matrix.os == 'macos-latest' && 'namespace-profile-nextest-macos')
           || (matrix.os == 'windows-latest' && 'namespace-profile-nextest-windows')
         )
         || matrix.os
@@ -169,7 +171,9 @@ jobs:
     runs-on: >-
       ${{
         github.repository == 'nextest-rs/nextest' && (
-          (matrix.os == 'macos-latest' && 'namespace-profile-nextest-macos')
+          (matrix.os == 'ubuntu-latest' && 'namespace-profile-nextest-linux-amd64')
+          || (matrix.os == 'ubuntu-24.04-arm' && 'namespace-profile-nextest-linux-arm64')
+          || (matrix.os == 'macos-latest' && 'namespace-profile-nextest-macos')
           || (matrix.os == 'windows-latest' && 'namespace-profile-nextest-windows')
         )
         || matrix.os
