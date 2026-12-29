@@ -17,7 +17,14 @@ concurrency:
 jobs:
   coverage:
     name: Collect test coverage
-    runs-on: ${{ matrix.os }}
+    # Use Namespace's runners. Jobs run in forks stay on GHA runners.
+    runs-on: >-
+      ${{
+        github.repository == 'nextest-rs/nextest'
+        && matrix.os == 'windows-latest'
+        && 'namespace-profile-nextest-windows'
+        || matrix.os
+      }}
     strategy:
       matrix:
         os:
