@@ -91,4 +91,7 @@ max-threads = 8
 # This command builds a seed archive that's used by the integration-tests
 # package. This archive is not currently used by the older nextest-runner
 # integration framework, but that should really go away at some point.
-command = "cargo run --bin build-seed-archive"
+# Cargo builds this binary along with the integration tests. We run it directly
+# rather than through `cargo run`, so that running tests from an archive doesn't
+# need to compile anything.
+command = { command-line = "debug/build-seed-archive", relative-to = "target" }
