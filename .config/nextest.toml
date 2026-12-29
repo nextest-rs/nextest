@@ -36,7 +36,7 @@ filter = 'test(test_single_threaded)'
 run-extra-args = ["--test-threads", "1"]
 
 [[profile.default.scripts]]
-filter = 'package(integration-tests) or binary_id(nextest-runner::integration)'
+filter = 'binary_id(integration-tests::integration)'
 setup = "build-seed-archive"
 
 [profile.ci]
