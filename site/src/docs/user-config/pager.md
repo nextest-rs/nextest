@@ -26,6 +26,7 @@ Paging is automatically disabled when:
 
 - stdout is not an interactive terminal
 - machine-readable output is requested (e.g., `--message-format json`)
+- <!-- md:version 0.9.155 --> the `AI_AGENT` environment variable is set to a non-empty value, unless `NEXTEST_PAGER` is also set
 
 ## Configuration
 
@@ -73,7 +74,25 @@ The `pager` setting specifies which pager to use. It supports several formats:
 
 [sapling-streampager]: https://crates.io/crates/sapling-streampager
 
-The `PAGER` environment variable is ignored for a better user experience.
+### Environment variables
+
+<!-- md:version 0.9.155 -->
+
+To choose a pager through the environment, set `NEXTEST_PAGER`. It accepts the same values as the string form of `pager`, including `:builtin`, and overrides both the `pager` and `paginate` settings.
+
+For example:
+
+```bash
+NEXTEST_PAGER="bat --style=plain --paging=always" cargo nextest list
+```
+
+Backslashes are treated as escape characters, so on Windows, use single quotes around paths: `'C:\tools\less.exe' -FRX`.
+
+To turn off paging, set `NEXTEST_PAGER` to `cat` or to an empty string. If the value can't be parsed, nextest prints a warning and doesn't use a pager.
+
+Some coding agents run commands in a terminal, but can't interact with a pager. If `AI_AGENT` is set to a non-empty value, nextest doesn't use a pager. To use one anyway, set `NEXTEST_PAGER`.
+
+Nextest ignores the `PAGER` environment variable. Use `NEXTEST_PAGER` instead.
 
 ### Controlling pagination
 

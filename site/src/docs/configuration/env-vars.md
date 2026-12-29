@@ -51,6 +51,18 @@ Nextest reads some of its command-line options as environment variables. In all 
 
 </div>
 
+Nextest also reads the following environment variables to decide whether to [use a pager](../user-config/pager.md#environment-variables). The `--no-pager` option overrides both of them.
+
+<div class="compact" markdown>
+
+`NEXTEST_PAGER`
+: <!-- md:version 0.9.155 --> The pager to use; set to `cat` or an empty string to turn off paging
+
+`AI_AGENT`
+: <!-- md:version 0.9.155 --> If set to a non-empty value, turns off paging unless `NEXTEST_PAGER` is set
+
+</div>
+
 Nextest also reads the following environment variables to emulate Cargo's behavior.
 
 <div class="compact" markdown>

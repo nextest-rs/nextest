@@ -170,12 +170,13 @@ UI settings are configured under `[ui]`.
 - **Type**: String, array, or table
 - **Description**: Pager command for output that benefits from scrolling (e.g. `nextest list`, help output). Use `":builtin"` for the builtin pager. See [_Pager support_](pager.md) for details.
 - **Valid values**:
-  - String: `"less -FRX"` (split on whitespace)
+  - String: `"less -FRX"` (split using Unix shell quoting rules)
   - Array: `["less", "-FRX"]`
   - Table: `{ command = ["less", "-FRX"], env = { LESSCHARSET = "utf-8" } }`
   - `":builtin"`: use the builtin pager.
 - **Default**: `{ command = ["less", "-FRX"], env = { LESSCHARSET = "utf-8" } }` on Unix, `":builtin"` on Windows (specified via an override)
 - **CLI equivalent**: `--no-pager` (to disable paging)
+- **Environment variable**: `NEXTEST_PAGER` <!-- md:version 0.9.155 --> (set to `cat` or an empty string to disable paging)
 - **Examples**:
   ```toml
   [ui]
@@ -206,6 +207,7 @@ UI settings are configured under `[ui]`.
   - `"never"`: disables pagination entirely.
 - **Default**: `"auto"`
 - **CLI equivalent**: `--no-pager` (equivalent to `paginate = "never"`)
+- **Environment variables**: `NEXTEST_PAGER` <!-- md:version 0.9.155 --> (overrides this setting) and `AI_AGENT` <!-- md:version 0.9.155 --> (a non-empty value disables paging, unless `NEXTEST_PAGER` is set)
 - **Example**:
   ```toml
   [ui]

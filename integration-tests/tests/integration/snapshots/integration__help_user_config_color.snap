@@ -220,7 +220,7 @@ UI settings are configured under [36m[ui][0m.
 
 - [1mValid values[0m:
 
-  - String: [36m"less -FRX"[0m (split on whitespace)
+  - String: [36m"less -FRX"[0m (split using Unix shell quoting rules)
   - Array: [36m["less", "-FRX"][0m
   - Table: [36m{ command = ["less", "-FRX"], env = { LESSCHARSET = "utf-8" } }[0m
   - [36m":builtin"[0m: use the builtin pager.
@@ -229,6 +229,9 @@ UI settings are configured under [36m[ui][0m.
   Unix, [36m":builtin"[0m on Windows (specified via an override)
 
 - [1mCLI equivalent[0m: [36m--no-pager[0m (to disable paging)
+
+- [1mEnvironment variable[0m: [36mNEXTEST_PAGER[0m [3m(since 0.9.155)[0m (set to [36mcat[0m or an empty
+  string to disable paging)
 
 - [1mExamples[0m:
 
@@ -256,6 +259,9 @@ UI settings are configured under [36m[ui][0m.
 
 - [1mDefault[0m: [36m"auto"[0m
 - [1mCLI equivalent[0m: [36m--no-pager[0m (equivalent to [36mpaginate = "never"[0m)
+- [1mEnvironment variables[0m: [36mNEXTEST_PAGER[0m [3m(since 0.9.155)[0m (overrides this setting)
+  and [36mAI_AGENT[0m [3m(since 0.9.155)[0m (a non-empty value disables paging, unless
+  [36mNEXTEST_PAGER[0m is set)
 - [1mExample[0m:
       [35;1m[ui][0m
       [2m# Never use a pager.[0m

@@ -228,7 +228,7 @@ ui.pager
 
 - Valid values:
 
-  - String: "less -FRX" (split on whitespace)
+  - String: "less -FRX" (split using Unix shell quoting rules)
   - Array: ["less", "-FRX"]
   - Table: { command = ["less", "-FRX"], env = { LESSCHARSET = "utf-8" } }
   - ":builtin": use the builtin pager.
@@ -237,6 +237,9 @@ ui.pager
   Unix, ":builtin" on Windows (specified via an override)
 
 - CLI equivalent: --no-pager (to disable paging)
+
+- Environment variable: NEXTEST_PAGER (since 0.9.155) (set to cat or an empty
+  string to disable paging)
 
 - Examples:
 
@@ -264,6 +267,9 @@ ui.paginate
 
 - Default: "auto"
 - CLI equivalent: --no-pager (equivalent to paginate = "never")
+- Environment variables: NEXTEST_PAGER (since 0.9.155) (overrides this setting)
+  and AI_AGENT (since 0.9.155) (a non-empty value disables paging, unless
+  NEXTEST_PAGER is set)
 - Example:
       [ui]
       # Never use a pager.
