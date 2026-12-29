@@ -108,7 +108,8 @@ jobs:
 
   build-checks:
     name: Build checks
-    runs-on: ${{ matrix.os }}
+    # Use Namespace's runners. Jobs run in forks stay on GHA runners.
+    runs-on: ${{ matrix.os == 'macos-latest' && github.repository == 'nextest-rs/nextest' && 'namespace-profile-nextest-macos' || matrix.os }}
     strategy:
       matrix:
         os:
@@ -178,7 +179,8 @@ jobs:
 
   test:
     name: Test
-    runs-on: ${{ matrix.os }}
+    # Use Namespace's runners. Jobs run in forks stay on GHA runners.
+    runs-on: ${{ matrix.os == 'macos-latest' && github.repository == 'nextest-rs/nextest' && 'namespace-profile-nextest-macos' || matrix.os }}
     strategy:
       matrix:
         os:
