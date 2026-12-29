@@ -88,7 +88,14 @@ jobs:
   build-checks:
     name: Build checks
     # Use Namespace's runners. Jobs run in forks stay on GHA runners.
-    runs-on: ${{ matrix.os == 'macos-latest' && github.repository == 'nextest-rs/nextest' && 'namespace-profile-nextest-macos' || matrix.os }}
+    runs-on: >-
+      ${{
+        github.repository == 'nextest-rs/nextest' && (
+          (matrix.os == 'macos-latest' && 'namespace-profile-nextest-macos')
+          || (matrix.os == 'windows-latest' && 'namespace-profile-nextest-windows')
+        )
+        || matrix.os
+      }}
     strategy:
       matrix:
         os:
@@ -100,8 +107,10 @@ jobs:
         rust-version: ["1.91", stable]
       fail-fast: false
     steps:
+      # Only GitHub's Windows runners are known to have a D: drive -- use the
+      # default temp directory on Namespace's runners.
       - name: Set temp directory on Windows
-        if: ${{ runner.os == 'Windows' }}
+        if: ${{ runner.os == 'Windows' && runner.environment == 'github-hosted' }}
         run: |
           mkdir -p "D:\a\_temp"
           echo "TEMP=D:\a\_temp" >> $GITHUB_ENV
@@ -159,7 +168,14 @@ jobs:
   test:
     name: Test
     # Use Namespace's runners. Jobs run in forks stay on GHA runners.
-    runs-on: ${{ matrix.os == 'macos-latest' && github.repository == 'nextest-rs/nextest' && 'namespace-profile-nextest-macos' || matrix.os }}
+    runs-on: >-
+      ${{
+        github.repository == 'nextest-rs/nextest' && (
+          (matrix.os == 'macos-latest' && 'namespace-profile-nextest-macos')
+          || (matrix.os == 'windows-latest' && 'namespace-profile-nextest-windows')
+        )
+        || matrix.os
+      }}
     strategy:
       matrix:
         os:
@@ -177,8 +193,10 @@ jobs:
         variant: [local, compat]
       fail-fast: false
     steps:
+      # Only GitHub's Windows runners are known to have a D: drive -- use the
+      # default temp directory on Namespace's runners.
       - name: Set temp directory on Windows
-        if: ${{ runner.os == 'Windows' }}
+        if: ${{ runner.os == 'Windows' && runner.environment == 'github-hosted' }}
         run: |
           mkdir -p "D:\a\_temp"
           echo "TEMP=D:\a\_temp" >> $GITHUB_ENV
