@@ -83,10 +83,17 @@ jobs:
         run: cd fixtures/nextest-metadata-msrv && cargo build
       # It would be nice to run tests, but it seems hard to do that without some
       # horrible patching of the various Cargo.toml files. It's also not really
-      # necessary, since we already run tests in the "Test" jobs below.
+      # necessary, since we already run tests in the "Build and test" jobs below.
 
-  build-checks:
-    name: Build checks
+  # Each variant is one job that does its own builds and then runs the test
+  # suite. We split them this way to balance how long the jobs take against the
+  # total compute, and the number of jobs that can run at once.
+  #
+  # * `local` does build checks and tests the locally built binary.
+  # * `compat` runs doctests, and tests the latest nextest release and running
+  #   from an archive without rustup wrappers.
+  build-and-test:
+    name: Build and test
     # Use Namespace's runners. Jobs run in forks stay on GHA runners.
     runs-on: >-
       ${{
@@ -107,7 +114,11 @@ jobs:
           - windows-latest
         # 1.91 is the MSRV
         rust-version: ["1.91", stable]
+        variant: [local, compat]
       fail-fast: false
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Set temp directory on Windows
         if: ${{ runner.os == 'Windows' }}
@@ -115,7 +126,6 @@ jobs:
           mkdir -p "D:\a\_temp"
           echo "TEMP=D:\a\_temp" >> $GITHUB_ENV
           echo "TMP=D:\a\_temp" >> $GITHUB_ENV
-        shell: bash
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -124,39 +134,35 @@ jobs:
           toolchain: ${{ matrix.rust-version }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          # This job builds the widest set of feature combinations, so it is the
-          # one that populates the cache. The `test` jobs below restore the same
-          # entry via this key and never write to it.
           shared-key: build-${{ matrix.rust-version }}
           # Save only on main -- PR-scoped entries are unrestorable elsewhere
           # and exhaust the 10 GB free cache tier.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Only save the cache for `local` because it builds the most feature
+          # combinations.
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.variant == 'local' }}
       - name: Build nextest-metadata
+        if: ${{ matrix.variant == 'local' }}
         run: cargo build --package nextest-metadata
       - name: Build cargo-nextest without self-update
+        if: ${{ matrix.variant == 'local' }}
         run: cargo build --package cargo-nextest --no-default-features --features default-no-update
       - name: Build all targets
+        if: ${{ matrix.variant == 'local' }}
         run: cargo build --all-targets
       - name: Build all targets with all features
+        if: ${{ matrix.variant == 'local' }}
         run: cargo build --all-targets --all-features
       # Build the default feature set last, so that it is the binary left in
-      # target/debug for the doctests and the upload below. --all-features turns
+      # target/debug for the upload and the tests below. --all-features turns
       # on experimental-tokio-console, and the RUSTFLAGS env var set for this
       # workflow overrides build.rustflags from .cargo/config.toml rather than
       # merging with it, so that build loses `--cfg tokio_unstable` and the
       # resulting binary panics on startup.
       - name: Build cargo-nextest
+        id: build
         run: cargo build --package cargo-nextest
-      # The nextest-metadata doctest shells out to `cargo nextest`, so
-      # cargo-nextest has to be on PATH before the doctests run. Use the binary
-      # built above so the doctest exercises the code under test.
-      - name: Put cargo-nextest on PATH
-        shell: bash
-        run: echo "$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_PATH"
-      - name: Doctests
-        run: cargo test --doc
-
       - name: Upload nextest binary
+        if: ${{ matrix.variant == 'local' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cargo-nextest-${{ matrix.os }}-${{ matrix.rust-version }}
@@ -164,70 +170,19 @@ jobs:
             target/debug/cargo-nextest
             target/debug/cargo-nextest.exe
           if-no-files-found: error
-
-  test:
-    name: Test
-    # Use Namespace's runners. Jobs run in forks stay on GHA runners.
-    runs-on: >-
-      ${{
-        github.repository == 'nextest-rs/nextest' && (
-          (matrix.os == 'ubuntu-latest' && 'namespace-profile-nextest-linux-amd64')
-          || (matrix.os == 'ubuntu-24.04-arm' && 'namespace-profile-nextest-linux-arm64')
-          || (matrix.os == 'macos-latest' && 'namespace-profile-nextest-macos')
-          || (matrix.os == 'windows-latest' && 'namespace-profile-nextest-windows')
-        )
-        || matrix.os
-      }}
-    strategy:
-      matrix:
-        os:
-          - ubuntu-latest
-          - ubuntu-24.04-arm
-          - macos-latest
-          - windows-latest
-        # 1.91 is the MSRV
-        rust-version: ["1.91", stable]
-        # Each variant runs the whole suite through one or two nextest entry
-        # points: `local` covers the locally built binary, and `compat` covers
-        # the latest nextest release and without rustup wrappers. (This could be
-        # three variants, but we don't want to spawn too many jobs.)
-        variant: [local, compat]
-      fail-fast: false
-    steps:
-      - name: Set temp directory on Windows
-        if: ${{ runner.os == 'Windows' }}
-        run: |
-          mkdir -p "D:\a\_temp"
-          echo "TEMP=D:\a\_temp" >> $GITHUB_ENV
-          echo "TMP=D:\a\_temp" >> $GITHUB_ENV
-        shell: bash
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
-        with:
-          toolchain: ${{ matrix.rust-version }}
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          shared-key: build-${{ matrix.rust-version }}
-          # `build-checks` writes this entry. Saving here as well would race
-          # between the variants and add a multi-minute tail to every job.
-          save-if: "false"
-
-      - name: Install latest nextest release
+      # The nextest-metadata doctest runs `cargo nextest`, so the binary built
+      # above has to be on PATH. We only set PATH for this step, because the
+      # latest nextest release is tested below.
+      - name: Doctests
         if: ${{ matrix.variant == 'compat' }}
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
-        with:
-          tool: nextest
-      # Both variants need the locally built binary: `local` runs it directly,
-      # and `compat` runs it through scripts/nextest-without-rustup.sh.
-      - name: Build cargo-nextest
-        run: cargo build --package cargo-nextest
+        # Use $PWD rather than $GITHUB_WORKSPACE, because on Windows the latter
+        # has a drive letter and a colon, which would be split up in PATH.
+        run: PATH="$PWD/target/debug:$PATH" cargo test --doc
 
-      # Set up recording for the local nextest run.
+      # The steps below run even if an earlier test step fails, as long as the
+      # build succeeded.
       - name: Create recording user config
-        if: ${{ matrix.variant == 'local' }}
-        shell: bash
+        if: ${{ matrix.variant == 'local' && !cancelled() && steps.build.outcome == 'success' }}
         run: |
           mkdir -p "$RUNNER_TEMP/nextest-config"
           printf '[experimental]\nrecord = true\n\n[record]\nenabled = true\n' \
@@ -235,30 +190,25 @@ jobs:
           cat "$RUNNER_TEMP/nextest-config/config.toml"
 
       - name: Test with locally built nextest
-        if: ${{ matrix.variant == 'local' }}
-        shell: bash
+        if: ${{ matrix.variant == 'local' && !cancelled() && steps.build.outcome == 'success' }}
         run: cargo local-nt run --profile ci --user-config-file "$RUNNER_TEMP/nextest-config/config.toml"
 
       - name: Create portable archive from recorded run
-        # Run this step even if the test step fails.
-        if: ${{ matrix.variant == 'local' && !cancelled() }}
-        shell: bash
+        if: ${{ matrix.variant == 'local' && !cancelled() && steps.build.outcome == 'success' }}
         run: |
           cargo local-nt store export latest \
             --user-config-file "$RUNNER_TEMP/nextest-config/config.toml" \
             --archive-file "$RUNNER_TEMP/nextest-run-${{ matrix.os }}-${{ matrix.rust-version }}.zip"
 
       - name: Upload recorded run archive
-        # Run this step even if the test step fails.
-        if: ${{ matrix.variant == 'local' && !cancelled() }}
+        if: ${{ matrix.variant == 'local' && !cancelled() && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: ${{ runner.temp }}/nextest-run-${{ matrix.os }}-${{ matrix.rust-version }}.zip
           archive: false
 
       - name: Upload results
-        # Run this step even if the test step fails
-        if: ${{ matrix.variant == 'local' && !cancelled() }}
+        if: ${{ matrix.variant == 'local' && !cancelled() && steps.build.outcome == 'success' }}
         uses: trunk-io/analytics-uploader@9886de74a788c450c793109577a4d97bfb3e799f # v2.1.8
         with:
           # Path to your test results.
@@ -270,35 +220,41 @@ jobs:
         continue-on-error: true
 
       - name: Copy JUnit report for upload
-        # Run this step even if the test step fails. Copy to a uniquely-named
-        # file so that archive: false (which uses the filename as the artifact
-        # name) produces distinct artifact names across matrix jobs.
-        if: ${{ matrix.variant == 'local' && !cancelled() }}
-        shell: bash
+        if: ${{ matrix.variant == 'local' && !cancelled() && steps.build.outcome == 'success' }}
         run: cp target/nextest/ci/junit.xml "target/nextest/ci/junit-${{ matrix.os }}-${{ matrix.rust-version }}.xml"
 
       - name: Upload JUnit report
-        # Run this step even if the test step fails. Upload it right now because
-        # we're most interested in the JUnit report generated by the local
-        # version of nextest, not the latest release.
-        if: ${{ matrix.variant == 'local' && !cancelled() }}
+        if: ${{ matrix.variant == 'local' && !cancelled() && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: target/nextest/ci/junit-${{ matrix.os }}-${{ matrix.rust-version }}.xml
           archive: false
           if-no-files-found: error
 
+      - name: Install latest nextest release
+        if: ${{ matrix.variant == 'compat' && !cancelled() && steps.build.outcome == 'success' }}
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: nextest
+
       - name: Test with latest nextest release
-        if: ${{ matrix.variant == 'compat' }}
+        if: ${{ matrix.variant == 'compat' && !cancelled() && steps.build.outcome == 'success' }}
         run: cargo nextest run --profile ci
 
-      - name: Test without rustup wrappers
-        if: ${{ matrix.variant == 'compat' }}
+      # This runs from an archive so that our own test suite covers archives on
+      # every platform. Nextest extracts the archive to a temporary directory,
+      # so this also tests that test binaries are relocatable.
+      - name: Test from an archive without rustup wrappers
+        if: ${{ matrix.variant == 'compat' && !cancelled() && steps.build.outcome == 'success' }}
         env:
           CARGO_NEXTEST: target/debug/cargo-nextest
           RUSTUP_AVAILABLE: 1
-        shell: bash
-        run: ./scripts/nextest-without-rustup.sh run --profile ci
+        run: |
+          ./scripts/nextest-without-rustup.sh archive --profile ci \
+            --archive-file "$RUNNER_TEMP/nextest-tests.tar.zst"
+          ./scripts/nextest-without-rustup.sh run --profile ci \
+            --archive-file "$RUNNER_TEMP/nextest-tests.tar.zst" \
+            --workspace-remap "$GITHUB_WORKSPACE"
 
   test-archive-target-runner:
     name: Test archives with a target runner
@@ -375,9 +331,7 @@ jobs:
     runs-on: ${{ matrix.data.os }}
     needs:
       - test-archive-target-runner
-      # Only the uploaded cargo-nextest binary is needed here, so this is gated
-      # on `build-checks` rather than on the full test matrix.
-      - build-checks
+      - build-and-test
     steps:
       - name: Set temp directory on Windows
         if: ${{ runner.os == 'Windows' }}
