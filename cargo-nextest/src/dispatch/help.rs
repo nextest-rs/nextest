@@ -16,7 +16,7 @@ use clap::{CommandFactory, builder::styling::Style, error::ErrorKind};
 use nextest_runner::{
     help_render::{self, HelpDoc, RenderOptions},
     pager::PagedOutput,
-    user_config::{EarlyUserConfig, elements::PaginateSetting},
+    user_config::EarlyUserConfig,
     write_str::WriteStr,
 };
 use std::io::Write as _;
@@ -104,15 +104,10 @@ pub(crate) fn exec_help(
 
 fn render_topic(topic: &HelpTopic, early_args: &EarlyArgs, output: OutputContext) -> Result<i32> {
     let early_config = EarlyUserConfig::load(early_args.user_config_location());
-    let paginate = if early_args.no_pager {
-        PaginateSetting::Never
-    } else {
-        early_config.paginate
-    };
+    let (pager, paginate) = early_args.resolve_pager(&early_config.pager, early_config.paginate);
 
     let color = output.color.should_colorize(supports_color::Stream::Stdout);
-    let mut paged =
-        PagedOutput::request_pager(&early_config.pager, paginate, &early_config.streampager);
+    let mut paged = PagedOutput::request_pager(&pager, paginate, &early_config.streampager);
 
     let hyperlinks = force_hyperlink().unwrap_or_else(|| {
         // Check if standard out supports hyperlinks. Note that even when the
