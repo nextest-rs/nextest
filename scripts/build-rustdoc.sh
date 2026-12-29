@@ -17,4 +17,4 @@ cargo tree --depth 1 -e normal --prefix none \
     | gawk '{ gsub(" v", "@", $0); printf("%s\n", $1); }' \
     | grep -Ev "$EXCLUDE_RE" \
     | xargs printf -- '-p %s\n' \
-    | RUSTC_BOOTSTRAP=nextest_metadata,camino,guppy,iddqd,owo_colors RUSTDOCFLAGS='--cfg=doc_cfg' xargs cargo doc --no-deps --lib --all-features
+    | RUSTC_BOOTSTRAP=nextest_metadata,camino,guppy,iddqd,owo_colors RUSTDOCFLAGS="${RUSTDOCFLAGS:-} --cfg=doc_cfg" xargs cargo doc --no-deps --lib --all-features
