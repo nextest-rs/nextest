@@ -945,6 +945,48 @@ fn test_run() {
     );
 }
 
+/// Test a run that disables double-spawning.
+///
+/// The results should be the same with and without double-spawning, so (as an
+/// exception to our rule that we don't use `contains`) this test also checks
+/// for the log message.
+#[cfg(unix)]
+#[test]
+fn test_run_without_double_spawn() {
+    let env_info = set_env_vars_for_test();
+
+    let p = TempProject::new(&env_info).unwrap();
+
+    let output = CargoNextestCli::for_test(&env_info)
+        .args([
+            "--manifest-path",
+            p.manifest_path().as_str(),
+            "run",
+            "--workspace",
+            "--all-targets",
+        ])
+        .env("NEXTEST_DOUBLE_SPAWN", "0")
+        .unchecked(true)
+        .output();
+
+    assert_eq!(
+        output.exit_status.code(),
+        Some(NextestExitCode::TEST_RUN_FAILED),
+        "correct exit code for command\n{output}"
+    );
+    assert!(
+        output
+            .stderr_as_str()
+            .contains("NEXTEST_DOUBLE_SPAWN=0 set, disabling double-spawn for test processes"),
+        "double-spawning is disabled\n{output}"
+    );
+    check_run_output_with_junit(
+        &output.stderr,
+        &p.junit_path("default"),
+        RunProperties::empty(),
+    );
+}
+
 /// Test that versioned and glob `-p` and `--exclude` values are supported.
 #[test]
 fn test_run_versioned_and_glob_package_specs() {
