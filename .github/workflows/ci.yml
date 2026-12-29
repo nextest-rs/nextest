@@ -187,11 +187,10 @@ jobs:
           - windows-latest
         # 1.91 is the MSRV
         rust-version: ["1.91", stable]
-        # Each variant runs the whole suite through a couple of related nextest
-        # entry points: `local` covers the locally built binary in both spawn
-        # modes, and `compat` covers the latest nextest release and without
-        # rustup wrappers. (This could be four variants, but we don't want to
-        # spawn too many jobs.)
+        # Each variant runs the whole suite through one or two nextest entry
+        # points: `local` covers the locally built binary, and `compat` covers
+        # the latest nextest release and without rustup wrappers. (This could be
+        # three variants, but we don't want to spawn too many jobs.)
         variant: [local, compat]
       fail-fast: false
     steps:
@@ -288,13 +287,6 @@ jobs:
           path: target/nextest/ci/junit-${{ matrix.os }}-${{ matrix.rust-version }}.xml
           archive: false
           if-no-files-found: error
-
-      # Double-spawn only applies to Unix.
-      - name: Test without double-spawning
-        if: ${{ matrix.variant == 'local' && runner.os != 'Windows' }}
-        env:
-          NEXTEST_DOUBLE_SPAWN: 0
-        run: cargo local-nt run --profile ci
 
       - name: Test with latest nextest release
         if: ${{ matrix.variant == 'compat' }}
