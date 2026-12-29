@@ -261,7 +261,14 @@ jobs:
     # We need at least 26.04, because Rust 1.101 and above use native
     # thread-local storage on windows-gnu, which requires binutils 2.44 or
     # newer.
-    runs-on: ubuntu-26.04
+    #
+    # On Namespace, the Ubuntu version is set in the profile.
+    runs-on: >-
+      ${{
+        github.repository == 'nextest-rs/nextest'
+        && 'namespace-profile-nextest-linux-amd64'
+        || 'ubuntu-26.04'
+      }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -273,11 +280,20 @@ jobs:
           targets: x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Use the cache from `build-and-test`. This job can't save its own
+          # cache because it uninstalls rustup below, and there's nothing left
+          # to save by the time it finishes.
+          shared-key: build-stable
+          save-if: "false"
       - name: Install wine and gcc-mingw-w64-x86-64-win32
         run: |
           sudo apt-get update
           sudo apt-get install wine gcc-mingw-w64-x86-64-win32
+      # Nextest starts more than one Wine process at a time. If Wine hasn't been
+      # set up yet, they can race with each other, and one of them fails with
+      # "error opening file descriptor for wineserver tmpdir file".
+      - name: Set up Wine
+        run: wine wineboot --init
       - name: Build cargo-nextest
         run: cargo build --package cargo-nextest
       - name: Archive test fixtures
