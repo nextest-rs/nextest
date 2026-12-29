@@ -126,3 +126,11 @@ cargo nextest run
 !!! note
 
     Doctests are currently [not supported](https://github.com/nextest-rs/nextest/issues/16) because of limitations in stable Rust. For now, run doctests in a separate step with `cargo test --doc`.
+
+## CI sponsor
+
+<div class="grid cards" markdown>
+
+-   [![CI powered by Namespace](https://namespace.so/oss/badge.svg){ style="vertical-align: middle; margin-right: 0.6rem" }](https://namespace.so/github-actions/?utm_source=oss&utm_campaign=nextest) <span style="display: inline-block">CI sponsorship provided by [Namespace](https://namespace.so/github-actions/?utm_source=oss&utm_campaign=nextest)'s OSS program.</span>
+
+</div>

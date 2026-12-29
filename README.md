@@ -50,6 +50,12 @@ source code is used under the terms of the [Apache 2.0
 license](https://github.com/diem/diem-devtools/blob/main/LICENSE-APACHE) and the [MIT
 license](https://github.com/diem/diem-devtools/blob/main/LICENSE-MIT).
 
+## CI sponsor
+
+[![CI powered by Namespace](https://namespace.so/oss/badge.svg)](https://namespace.so/github-actions/?utm_source=oss&utm_campaign=nextest)
+
+CI sponsorship provided by [Namespace](https://namespace.so/github-actions/?utm_source=oss&utm_campaign=nextest)'s OSS program.
+
 ## macOS support
 
 macOS is supported through the MacStadium Open Source Developer Program.
