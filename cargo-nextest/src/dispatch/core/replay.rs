@@ -257,7 +257,8 @@ fn run_replay_common(
         }
     }
 
-    let (pager_setting, paginate) = early_args.resolve_pager(&user_config.ui);
+    let (pager_setting, paginate) =
+        early_args.resolve_pager(&user_config.ui.pager, user_config.ui.paginate);
     let mut paged_output =
         PagedOutput::request_pager(&pager_setting, paginate, &user_config.ui.streampager);
 

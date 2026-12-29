@@ -15,7 +15,7 @@ use nextest_runner::{
     pager::PagedOutput,
     user_config::{
         EarlyUserConfig, UserConfigLocation,
-        elements::{PagerSetting, PaginateSetting, UiConfig},
+        elements::{PagerSetting, PaginateSetting},
     },
     write_str::WriteStr,
 };
@@ -134,19 +134,23 @@ impl EarlyArgs {
         UserConfigLocation::from_cli_or_env(self.user_config_file.as_deref())
     }
 
-    /// Returns the effective pager and paginate settings, given the resolved UI
-    /// config.
+    /// Returns the effective pager and paginate settings, given the pager
+    /// and paginate settings from the user config.
     ///
     /// If `--no-pager` is specified, returns `PaginateSetting::Never`.
     /// Otherwise, falls back to the resolved config values.
-    pub fn resolve_pager(&self, resolved_ui: &UiConfig) -> (PagerSetting, PaginateSetting) {
+    pub fn resolve_pager(
+        &self,
+        config_pager: &PagerSetting,
+        config_paginate: PaginateSetting,
+    ) -> (PagerSetting, PaginateSetting) {
         if self.no_pager {
             // --no-pager disables paging entirely.
-            return (resolved_ui.pager.clone(), PaginateSetting::Never);
+            return (config_pager.clone(), PaginateSetting::Never);
         }
 
         // Fall back to resolved config.
-        (resolved_ui.pager.clone(), resolved_ui.paginate)
+        (config_pager.clone(), config_paginate)
     }
 }
 
@@ -196,16 +200,8 @@ fn handle_help_output(err: clap::Error, early_args: &EarlyArgs) {
     }
 
     let early_config = EarlyUserConfig::load(early_args.user_config_location());
-    if early_config.paginate == PaginateSetting::Never {
-        let _ = std::io::stdout().write_all(help_text.as_bytes());
-        return;
-    }
-
-    let mut paged = PagedOutput::request_pager(
-        &early_config.pager,
-        early_config.paginate,
-        &early_config.streampager,
-    );
+    let (pager, paginate) = early_args.resolve_pager(&early_config.pager, early_config.paginate);
+    let mut paged = PagedOutput::request_pager(&pager, paginate, &early_config.streampager);
 
     if let Err(error) = paged.write_str(&help_text) {
         // If writing to pager fails, try stdout directly.
@@ -285,5 +281,29 @@ mod tests {
             matches!(early.color, Color::Auto),
             "--color after -- should be ignored"
         );
+    }
+
+    #[test]
+    fn test_resolve_pager() {
+        let config = PagerSetting::Builtin;
+
+        let cases = [
+            // (--no-pager value, config paginate, expected paginate)
+            (false, PaginateSetting::Auto, PaginateSetting::Auto),
+            (false, PaginateSetting::Never, PaginateSetting::Never),
+            (true, PaginateSetting::Auto, PaginateSetting::Never),
+        ];
+
+        for (no_pager, config_paginate, expected) in cases {
+            let early_args = EarlyArgs {
+                no_pager,
+                ..EarlyArgs::default()
+            };
+            assert_eq!(
+                early_args.resolve_pager(&config, config_paginate),
+                (config.clone(), expected),
+                "no_pager: {no_pager}, config paginate: {config_paginate:?}",
+            );
+        }
     }
 }

@@ -102,11 +102,16 @@ impl App {
 
         let resolved_user_config =
             resolve_user_config(self.base.early_args.user_config_location())?;
-        let (pager_setting, paginate) =
-            self.base.early_args.resolve_pager(&resolved_user_config.ui);
+        let (pager_setting, paginate) = self.base.early_args.resolve_pager(
+            &resolved_user_config.ui.pager,
+            resolved_user_config.ui.paginate,
+        );
 
-        let should_page =
-            !matches!(paginate, PaginateSetting::Never) && message_format.is_human_readable();
+        let paginate = if message_format.is_human_readable() {
+            paginate
+        } else {
+            PaginateSetting::Never
+        };
 
         let should_colorize = self
             .base
@@ -116,15 +121,11 @@ impl App {
 
         match list_type {
             ListType::BinariesOnly => {
-                let mut paged_output = if should_page {
-                    PagedOutput::request_pager(
-                        &pager_setting,
-                        paginate,
-                        &resolved_user_config.ui.streampager,
-                    )
-                } else {
-                    PagedOutput::terminal()
-                };
+                let mut paged_output = PagedOutput::request_pager(
+                    &pager_setting,
+                    paginate,
+                    &resolved_user_config.ui.streampager,
+                );
                 let output_format = message_format
                     .to_output_format(self.base.output.verbose, paged_output.is_interactive());
                 binary_list.write(output_format, &mut paged_output, should_colorize)?;
@@ -170,15 +171,11 @@ impl App {
                 // Spawn the pager after building the list. (We sometimes
                 // display a progress bar during the list phase -- we want to
                 // ensure the pager doesn't collide with the progress bar.)
-                let mut paged_output = if should_page {
-                    PagedOutput::request_pager(
-                        &pager_setting,
-                        paginate,
-                        &resolved_user_config.ui.streampager,
-                    )
-                } else {
-                    PagedOutput::terminal()
-                };
+                let mut paged_output = PagedOutput::request_pager(
+                    &pager_setting,
+                    paginate,
+                    &resolved_user_config.ui.streampager,
+                );
                 let output_format = message_format
                     .to_output_format(self.base.output.verbose, paged_output.is_interactive());
                 test_list.write(output_format, &mut paged_output, should_colorize)?;
@@ -256,8 +253,10 @@ impl App {
             resolved_user_config.ui.show_progress.into(),
         )?;
 
-        let (pager_setting, paginate) =
-            self.base.early_args.resolve_pager(&resolved_user_config.ui);
+        let (pager_setting, paginate) = self.base.early_args.resolve_pager(
+            &resolved_user_config.ui.pager,
+            resolved_user_config.ui.paginate,
+        );
 
         let mut paged_output = PagedOutput::request_pager(
             &pager_setting,
