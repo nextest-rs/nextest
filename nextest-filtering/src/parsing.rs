@@ -136,8 +136,7 @@ impl ParsedExpr {
         let span = new_span(input, &mut errors);
         match parse(span).unwrap() {
             // The parser recovers from some errors and still produces an
-            // expression; those errors must not be silently dropped.
-            // (Filterset::parse checks for them in the same way.)
+            // expression.
             ExprResult::Valid(expr) if errors.is_empty() => Ok(expr),
             ExprResult::Valid(_) | ExprResult::Error => Err(errors),
         }
