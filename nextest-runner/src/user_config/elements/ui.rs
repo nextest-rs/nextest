@@ -4,6 +4,7 @@
 //! UI-related user configuration.
 
 use crate::{
+    errors::PagerParseError,
     reporter::{MaxProgressRunning, ShowProgress},
     user_config::helpers::resolve_ui_setting,
 };
@@ -11,7 +12,7 @@ use serde::{
     Deserialize, Deserializer,
     de::{self, Unexpected},
 };
-use std::{collections::BTreeMap, fmt, process::Command};
+use std::{collections::BTreeMap, fmt, process::Command, str::FromStr};
 use target_spec::{Platform, TargetSpec};
 
 /// Display, progress, and pager settings.
@@ -520,6 +521,21 @@ impl CommandNameAndArgs {
     }
 }
 
+impl FromStr for CommandNameAndArgs {
+    type Err = PagerParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let command = shell_words::split(s).map_err(PagerParseError::Split)?;
+        if command.is_empty() {
+            return Err(PagerParseError::Empty);
+        }
+        Ok(Self {
+            command,
+            env: BTreeMap::new(),
+        })
+    }
+}
+
 impl<'de> Deserialize<'de> for CommandNameAndArgs {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_any(CommandNameAndArgsVisitor)
@@ -583,14 +599,7 @@ impl<'de> de::Visitor<'de> for CommandNameAndArgsVisitor {
     }
 
     fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-        let command: Vec<String> = shell_words::split(v).map_err(de::Error::custom)?;
-        if command.is_empty() {
-            return Err(de::Error::custom("command string must not be empty"));
-        }
-        Ok(CommandNameAndArgs {
-            command,
-            env: BTreeMap::new(),
-        })
+        v.parse().map_err(de::Error::custom)
     }
 
     fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
@@ -636,6 +645,18 @@ pub enum PagerSetting {
     Builtin,
     /// Use an external command.
     External(CommandNameAndArgs),
+}
+
+impl FromStr for PagerSetting {
+    type Err = PagerParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        // Check for the special ":builtin" value.
+        if s == BUILTIN_PAGER_NAME {
+            return Ok(Self::Builtin);
+        }
+        s.parse().map(Self::External)
+    }
 }
 
 // Only used in unit tests -- in regular code, the default is looked up via
@@ -692,12 +713,7 @@ impl<'de> de::Visitor<'de> for PagerSettingVisitor {
     }
 
     fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-        // Check for the special ":builtin" value.
-        if v == BUILTIN_PAGER_NAME {
-            return Ok(PagerSetting::Builtin);
-        }
-        let cmd = CommandNameAndArgsVisitor.visit_str(v)?;
-        Ok(PagerSetting::External(cmd))
+        v.parse().map_err(de::Error::custom)
     }
 
     fn visit_seq<A: de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
