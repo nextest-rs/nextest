@@ -199,6 +199,8 @@ impl<'a> Unarchiver<'a> {
             ArchiveExtractError::Read(ArchiveReadError::MetadataFileNotFound(cargo_metadata_path))
         })?;
 
+        create_cargo_target_tmpdirs(&dest_dir, &binary_list)?;
+
         let elapsed = start_time.elapsed();
         // Report end extraction.
         callback(ArchiveEvent::Extracted {
@@ -277,17 +279,7 @@ impl<'a> ArchiveReader<'a> {
             }
 
             // Validation: paths only contain normal components.
-            for component in path.components() {
-                match component {
-                    Utf8Component::Normal(_) => {}
-                    other => {
-                        return Err(ArchiveReadError::InvalidComponent {
-                            path: path.clone(),
-                            component: other.as_str().to_owned(),
-                        });
-                    }
-                }
-            }
+            validate_components(&path)?;
 
             match entry.header().entry_type() {
                 EntryType::Regular | EntryType::GNUSparse | EntryType::Directory => {}
@@ -323,6 +315,49 @@ impl<'a> ArchiveReader<'a> {
     }
 }
 
+/// Creates the directories Cargo exposes as `CARGO_TARGET_TMPDIR`.
+///
+/// Cargo creates this directory when it compiles an integration test or a
+/// benchmark, so those tests assume that it exists. Archives don't contain it
+/// by default, so we create it here.
+///
+/// (Unlike Cargo which only creates this directory if there are integration
+/// tests or benchmarks, we don't check for that here.)
+fn create_cargo_target_tmpdirs(
+    dest_dir: &Utf8Path,
+    binary_list: &BinaryList,
+) -> Result<(), ArchiveExtractError> {
+    for tmpdir in binary_list.rust_build_meta.cargo_target_tmpdirs() {
+        // This path comes from the binaries metadata rather than from an archive
+        // entry, so it hasn't been validated yet.
+        validate_components(&tmpdir).map_err(ArchiveExtractError::Read)?;
+
+        let path = dest_dir
+            .join("target")
+            .join(convert_rel_path_to_main_sep(&tmpdir));
+        fs::create_dir_all(&path)
+            .map_err(|error| ArchiveExtractError::CreateCargoTargetTmpdir { path, error })?;
+    }
+    Ok(())
+}
+
+/// Validates that a path only contains normal components, so that joining it to
+/// a directory results in a path within that directory.
+fn validate_components(path: &Utf8Path) -> Result<(), ArchiveReadError> {
+    for component in path.components() {
+        match component {
+            Utf8Component::Normal(_) => {}
+            other => {
+                return Err(ArchiveReadError::InvalidComponent {
+                    path: path.to_owned(),
+                    component: other.as_str().to_owned(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Given an entry, returns its path as a `Utf8Path`.
 fn entry_path(entry: &ArchiveEntry<'_, '_>) -> Result<Utf8PathBuf, ArchiveReadError> {
     let path_bytes = entry.path_bytes();
@@ -354,6 +389,8 @@ type ArchiveEntry<'r, 'a> = tar::Entry<'r, zstd::Decoder<'static, io::BufReader<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{list::RustBuildMeta, platform::BuildPlatforms};
+    use std::path::MAIN_SEPARATOR_STR;
 
     #[test]
     fn test_entry_type_validation() {
@@ -448,6 +485,63 @@ mod tests {
             ],
             "accepted entries"
         );
+    }
+
+    #[test]
+    fn test_create_cargo_target_tmpdirs() {
+        let dest_dir = camino_tempfile::tempdir().expect("created temp dir");
+        let binary_list = |base_output_directory: &str| {
+            let mut rust_build_meta = RustBuildMeta::new(
+                "/fake/target",
+                "/fake/target",
+                BuildPlatforms::new_with_no_target().expect("created build platforms"),
+            );
+            rust_build_meta
+                .base_output_directories
+                .insert(base_output_directory.into());
+            BinaryList {
+                rust_build_meta,
+                rust_binaries: Vec::new(),
+            }
+        };
+
+        create_cargo_target_tmpdirs(
+            dest_dir.path(),
+            &binary_list("aarch64-unknown-linux-gnu/debug"),
+        )
+        .expect("created CARGO_TARGET_TMPDIR");
+        assert!(
+            dest_dir
+                .path()
+                .join("target/aarch64-unknown-linux-gnu/tmp")
+                .is_dir(),
+            "CARGO_TARGET_TMPDIR is within the target triple's directory"
+        );
+
+        // Directories must not be created outside the destination.
+        let rejected = [
+            ("../../escape/debug", "../../escape/tmp", ".."),
+            ("/escape/debug", "/escape/tmp", MAIN_SEPARATOR_STR),
+        ];
+        for (base_output_directory, expected_path, expected_component) in rejected {
+            let result =
+                create_cargo_target_tmpdirs(dest_dir.path(), &binary_list(base_output_directory));
+            match result {
+                Err(ArchiveExtractError::Read(ArchiveReadError::InvalidComponent {
+                    path,
+                    component,
+                })) => {
+                    assert_eq!(path, expected_path, "path for {base_output_directory}");
+                    assert_eq!(
+                        component, expected_component,
+                        "component for {base_output_directory}"
+                    );
+                }
+                other => {
+                    panic!("{base_output_directory}: expected InvalidComponent, found {other:?}")
+                }
+            }
+        }
     }
 
     fn archive_with(

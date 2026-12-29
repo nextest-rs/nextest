@@ -1858,6 +1858,18 @@ pub enum ArchiveExtractError {
         error: std::io::Error,
     },
 
+    /// An error occurred while creating a directory that Cargo exposes as
+    /// `CARGO_TARGET_TMPDIR`.
+    #[error("error creating `CARGO_TARGET_TMPDIR` directory `{path}`")]
+    CreateCargoTargetTmpdir {
+        /// The directory that couldn't be created.
+        path: Utf8PathBuf,
+
+        /// The error that occurred.
+        #[source]
+        error: std::io::Error,
+    },
+
     /// An error occurred while reporting the extraction status.
     #[error("error reporting extract status")]
     ReporterIo(std::io::Error),
