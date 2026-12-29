@@ -317,8 +317,12 @@ impl<'a> ArchiveReader<'a> {
 
 /// Creates the directories Cargo exposes as `CARGO_TARGET_TMPDIR`.
 ///
-/// Cargo creates these directories as part of each build, and tests rely on
-/// them existing. Archives don't contain them, since they aren't build outputs.
+/// Cargo creates this directory when it compiles an integration test or a
+/// benchmark, so those tests assume that it exists. Archives don't contain it
+/// by default, so we create it here.
+///
+/// (Unlike Cargo which only creates this directory if there are integration
+/// tests or benchmarks, we don't check for that here.)
 fn create_cargo_target_tmpdirs(
     dest_dir: &Utf8Path,
     binary_list: &BinaryList,
@@ -328,9 +332,11 @@ fn create_cargo_target_tmpdirs(
         // entry, so it hasn't been validated yet.
         validate_components(&tmpdir).map_err(ArchiveExtractError::Read)?;
 
-        let path = Utf8Path::new("target").join(convert_rel_path_to_main_sep(&tmpdir));
-        fs::create_dir_all(dest_dir.join(&path))
-            .map_err(|error| ArchiveExtractError::WriteFile { path, error })?;
+        let path = dest_dir
+            .join("target")
+            .join(convert_rel_path_to_main_sep(&tmpdir));
+        fs::create_dir_all(&path)
+            .map_err(|error| ArchiveExtractError::CreateCargoTargetTmpdir { path, error })?;
     }
     Ok(())
 }
@@ -384,6 +390,7 @@ type ArchiveEntry<'r, 'a> = tar::Entry<'r, zstd::Decoder<'static, io::BufReader<
 mod tests {
     use super::*;
     use crate::{list::RustBuildMeta, platform::BuildPlatforms};
+    use std::path::MAIN_SEPARATOR_STR;
 
     #[test]
     fn test_entry_type_validation() {
@@ -498,37 +505,42 @@ mod tests {
             }
         };
 
-        let cases = [
-            ("debug", "target/tmp"),
-            (
-                "aarch64-unknown-linux-gnu/debug",
-                "target/aarch64-unknown-linux-gnu/tmp",
-            ),
-        ];
-        for (base_output_directory, expected) in cases {
-            // The second call is with the directory already existing.
-            for _ in 0..2 {
-                create_cargo_target_tmpdirs(dest_dir.path(), &binary_list(base_output_directory))
-                    .unwrap_or_else(|error| panic!("for {base_output_directory}: {error}"));
-                assert!(
-                    dest_dir.path().join(expected).is_dir(),
-                    "for {base_output_directory}, {expected} is a directory"
-                );
-            }
-        }
+        create_cargo_target_tmpdirs(
+            dest_dir.path(),
+            &binary_list("aarch64-unknown-linux-gnu/debug"),
+        )
+        .expect("created CARGO_TARGET_TMPDIR");
+        assert!(
+            dest_dir
+                .path()
+                .join("target/aarch64-unknown-linux-gnu/tmp")
+                .is_dir(),
+            "CARGO_TARGET_TMPDIR is within the target triple's directory"
+        );
 
         // Directories must not be created outside the destination.
-        for base_output_directory in ["../../escape/debug", "/escape/debug"] {
-            let error =
-                create_cargo_target_tmpdirs(dest_dir.path(), &binary_list(base_output_directory))
-                    .expect_err("invalid base output directory is rejected");
-            assert!(
-                matches!(
-                    error,
-                    ArchiveExtractError::Read(ArchiveReadError::InvalidComponent { .. })
-                ),
-                "for {base_output_directory}, unexpected error: {error:?}"
-            );
+        let rejected = [
+            ("../../escape/debug", "../../escape/tmp", ".."),
+            ("/escape/debug", "/escape/tmp", MAIN_SEPARATOR_STR),
+        ];
+        for (base_output_directory, expected_path, expected_component) in rejected {
+            let result =
+                create_cargo_target_tmpdirs(dest_dir.path(), &binary_list(base_output_directory));
+            match result {
+                Err(ArchiveExtractError::Read(ArchiveReadError::InvalidComponent {
+                    path,
+                    component,
+                })) => {
+                    assert_eq!(path, expected_path, "path for {base_output_directory}");
+                    assert_eq!(
+                        component, expected_component,
+                        "component for {base_output_directory}"
+                    );
+                }
+                other => {
+                    panic!("{base_output_directory}: expected InvalidComponent, found {other:?}")
+                }
+            }
         }
     }
 

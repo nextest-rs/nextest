@@ -125,10 +125,9 @@ By default, archives are extracted to a temporary directory, and nextest remaps 
 target directory. To specify the directory archives should be extracted to, use the `--extract-to`
 option.
 
-Archives don't include the contents of [`CARGO_TARGET_TMPDIR`](https://doc.rust-lang.org/cargo/reference/environment-variables.html#environment-variables-cargo-sets-for-crates),
-but nextest creates an empty directory for it within the extracted target directory. Cargo sets
-`CARGO_TARGET_TMPDIR` at build time, so tests that use it need the archive to be extracted such that
-the target directory is at the same path as on the build machine.
+<!-- md:version 0.9.155 --> By default, archives don't include the contents of [`CARGO_TARGET_TMPDIR`][cargo-target-tmpdir]. Nextest creates this directory when it extracts an archive. Tests that use this environment variable don't have relocatable target directories. For more, see [_Making tests relocatable_](#making-tests-relocatable).
+
+[cargo-target-tmpdir]: https://doc.rust-lang.org/cargo/reference/environment-variables.html#environment-variables-cargo-sets-for-crates
 
 ### Specifying a new location for the source code
 
@@ -226,6 +225,10 @@ Some tests may need to be modified to handle changes in the workspace and target
 
   - `NEXTEST_BIN_EXE_<name>`, where hyphens in the name are preserved as-is.
   - <!-- md:version 0.9.130 --> `CARGO_BIN_EXE_<name>`, where hyphens in the name are preserved as-is. This matches `cargo test` in Rust 1.94 and above (though nextest sets this variable on all Rust versions).
+
+- <!-- md:version 0.9.155 --> The [`CARGO_TARGET_TMPDIR`][cargo-target-tmpdir] environment variable is only set at build time, so tests that use it don't have relocatable target directories. (If the target directory is at the same path on the target machine, tests that use this environment variable will work.)
+
+  To make tests relocatable, create a temporary directory at runtime instead.
 
 [cargo-bin-exe]: https://doc.rust-lang.org/cargo/reference/environment-variables.html#environment-variables-cargo-sets-for-crates
 
