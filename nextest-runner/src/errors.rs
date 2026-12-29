@@ -1001,6 +1001,20 @@ pub enum ToolConfigFileParseError {
     },
 }
 
+/// An error that occurred while parsing a pager command from a string.
+#[derive(Debug, Error)]
+pub enum PagerParseError {
+    /// The string was empty, or only had whitespace in it.
+    #[error("command string must not be empty")]
+    Empty,
+
+    /// The string couldn't be split into arguments.
+    ///
+    /// This can only happen if a quote wasn't closed.
+    #[error(transparent)]
+    Split(shell_words::ParseError),
+}
+
 /// Errors that can occur while loading user config.
 #[derive(Debug, Error)]
 #[non_exhaustive]
