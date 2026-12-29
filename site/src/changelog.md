@@ -10,6 +10,14 @@ toc_depth: 1
 This page documents new features and bugfixes for cargo-nextest. Please see the [stability
 policy](https://nexte.st/docs/stability/) for how versioning works with cargo-nextest.
 
+## Unreleased
+
+### Fixed
+
+- Nextest now reads config files pulled in by the top-level `include` key in `.cargo/config.toml`. Previously, values defined in an included file, including `[env]` variables, were ignored entirely and never passed to tests. ([#3511])
+
+[#3511]: https://github.com/nextest-rs/nextest/issues/3511
+
 ## [0.9.154] - 2026-12-14
 
 ### Added

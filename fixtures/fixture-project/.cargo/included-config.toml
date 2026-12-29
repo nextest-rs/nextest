@@ -1,0 +1,8 @@
+# Included by config.toml via the top-level `include` key. See:
+# https://doc.rust-lang.org/cargo/reference/config.html#including-extra-configuration-files
+
+[env]
+__NEXTEST_TESTING_INCLUDE_CONFIG = "test-PASSED-value-set-by-included-config"
+
+# config.toml defines this variable too, so the including file's value must win.
+__NEXTEST_TESTING_INCLUDE_CONFIG_OVERRIDDEN_IN_MAIN = { value = "test-FAILED-value-set-by-included-config" }
