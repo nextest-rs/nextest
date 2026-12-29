@@ -85,15 +85,41 @@ jobs:
       # horrible patching of the various Cargo.toml files. It's also not really
       # necessary, since we already run tests in the "Test" jobs below.
 
+  # On Linux, the build checks also archive the tests, and the test jobs run
+  # from that archive rather than building everything again.
+  linux:
+    name: Linux
+    strategy:
+      matrix:
+        os:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+        # 1.91 is the MSRV
+        rust-version: ["1.91", stable]
+      fail-fast: false
+    uses: ./.github/workflows/build-and-test.yml
+    with:
+      os: ${{ matrix.os }}
+      # Use Namespace's runners. Jobs run in forks stay on GHA runners.
+      runner: >-
+        ${{
+          github.repository == 'nextest-rs/nextest' && (
+            (matrix.os == 'ubuntu-latest' && 'namespace-profile-nextest-linux-amd64')
+            || (matrix.os == 'ubuntu-24.04-arm' && 'namespace-profile-nextest-linux-arm64')
+          )
+          || matrix.os
+        }}
+      rust-version: ${{ matrix.rust-version }}
+    secrets:
+      TRUNK_API_TOKEN: ${{ secrets.TRUNK_API_TOKEN }} # zizmor: ignore[secrets-outside-env]
+
   build-checks:
     name: Build checks
     # Use Namespace's runners. Jobs run in forks stay on GHA runners.
     runs-on: >-
       ${{
         github.repository == 'nextest-rs/nextest' && (
-          (matrix.os == 'ubuntu-latest' && 'namespace-profile-nextest-linux-amd64')
-          || (matrix.os == 'ubuntu-24.04-arm' && 'namespace-profile-nextest-linux-arm64')
-          || (matrix.os == 'macos-latest' && 'namespace-profile-nextest-macos')
+          (matrix.os == 'macos-latest' && 'namespace-profile-nextest-macos')
           || (matrix.os == 'windows-latest' && 'namespace-profile-nextest-windows')
         )
         || matrix.os
@@ -101,8 +127,6 @@ jobs:
     strategy:
       matrix:
         os:
-          - ubuntu-latest
-          - ubuntu-24.04-arm
           - macos-latest
           - windows-latest
         # 1.91 is the MSRV
@@ -171,9 +195,7 @@ jobs:
     runs-on: >-
       ${{
         github.repository == 'nextest-rs/nextest' && (
-          (matrix.os == 'ubuntu-latest' && 'namespace-profile-nextest-linux-amd64')
-          || (matrix.os == 'ubuntu-24.04-arm' && 'namespace-profile-nextest-linux-arm64')
-          || (matrix.os == 'macos-latest' && 'namespace-profile-nextest-macos')
+          (matrix.os == 'macos-latest' && 'namespace-profile-nextest-macos')
           || (matrix.os == 'windows-latest' && 'namespace-profile-nextest-windows')
         )
         || matrix.os
@@ -181,8 +203,6 @@ jobs:
     strategy:
       matrix:
         os:
-          - ubuntu-latest
-          - ubuntu-24.04-arm
           - macos-latest
           - windows-latest
         # 1.91 is the MSRV
@@ -375,8 +395,10 @@ jobs:
     runs-on: ${{ matrix.data.os }}
     needs:
       - test-archive-target-runner
-      # Only the uploaded cargo-nextest binary is needed here, so this is gated
-      # on `build-checks` rather than on the full test matrix.
+      # Linux binary comes from `linux`, and the Windows one from
+      # `build-checks`. (A job can't depend on only part of a reusable workflow,
+      # so this also waits for the Linux tests.)
+      - linux
       - build-checks
     steps:
       - name: Set temp directory on Windows

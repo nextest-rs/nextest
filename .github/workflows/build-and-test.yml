@@ -1,0 +1,216 @@
+# A reusable workflow to enable tests for each platform and Rust version to only
+# wait for their own build. (If these were matrix jobs in ci.yml, all of the
+# tests would have to wait for every build to finish.)
+name: Build and test
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: The platform to test on, used to name artifacts
+        required: true
+        type: string
+      runner:
+        description: The runner label
+        required: true
+        type: string
+      rust-version:
+        description: The Rust toolchain to use
+        required: true
+        type: string
+    secrets:
+      TRUNK_API_TOKEN:
+        description: The token used to upload test results to Trunk
+        required: false
+
+permissions:
+  contents: read
+
+# Environment variables set in ci.yml aren't passed to this workflow.
+env:
+  RUSTFLAGS: -D warnings
+  CARGO_TERM_COLOR: always
+  ARTIFACT_SUFFIX: ${{ inputs.os }}-${{ inputs.rust-version }}
+
+jobs:
+  build-checks:
+    name: Build checks
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ inputs.rust-version }}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # This job builds the widest set of feature combinations, so it is the
+          # one that populates the cache. The `test` jobs below restore the same
+          # entry via this key and never write to it.
+          shared-key: build-${{ inputs.rust-version }}
+          # Save only on main -- PR-scoped entries are unrestorable elsewhere
+          # and exhaust the 10 GB free cache tier.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build nextest-metadata
+        run: cargo build --package nextest-metadata
+      - name: Build cargo-nextest without self-update
+        run: cargo build --package cargo-nextest --no-default-features --features default-no-update
+      - name: Build all targets
+        run: cargo build --all-targets
+      - name: Build all targets with all features
+        run: cargo build --all-targets --all-features
+      # Build the default feature set last, so that it is the binary left in
+      # target/debug for the doctests and the upload below. --all-features turns
+      # on experimental-tokio-console, and the RUSTFLAGS env var set for this
+      # workflow overrides build.rustflags from .cargo/config.toml rather than
+      # merging with it, so that build loses `--cfg tokio_unstable` and the
+      # resulting binary panics on startup.
+      - name: Build cargo-nextest
+        run: cargo build --package cargo-nextest
+      # The nextest-metadata doctest shells out to `cargo nextest`, so
+      # cargo-nextest has to be on PATH before the doctests run. Use the binary
+      # built above so the doctest exercises the code under test.
+      - name: Put cargo-nextest on PATH
+        shell: bash
+        run: echo "$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_PATH"
+      - name: Doctests
+        run: cargo test --doc
+
+      - name: Upload nextest binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cargo-nextest-${{ inputs.os }}-${{ inputs.rust-version }}
+          path: target/debug/cargo-nextest
+          if-no-files-found: error
+
+      - name: Archive tests
+        run: |
+          cargo local-nt archive --profile ci \
+            --archive-file "target/nextest-tests-$ARTIFACT_SUFFIX.tar.zst"
+      - name: Upload test archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: target/nextest-tests-${{ inputs.os }}-${{ inputs.rust-version }}.tar.zst
+          archive: false
+          if-no-files-found: error
+          retention-days: 1
+
+  test:
+    name: Test
+    needs: build-checks
+    runs-on: ${{ inputs.runner }}
+    strategy:
+      matrix:
+        # These are the same as the variants in the `test` job in ci.yml.
+        variant: [local, compat]
+      fail-fast: false
+    env:
+      CARGO_NEXTEST: ${{ github.workspace }}/nextest-bin/cargo-nextest
+      TEST_ARCHIVE: nextest-archive/nextest-tests-${{ inputs.os }}-${{ inputs.rust-version }}.tar.zst
+      # insta finds snapshots through the source path at build time, which can
+      # be different from the path here.
+      INSTA_WORKSPACE_ROOT: ${{ github.workspace }}
+    steps:
+      # The integration tests build fixture projects, so we need a Rust
+      # toolchain even though the tests are already built.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ inputs.rust-version }}
+      - name: Install latest nextest release
+        if: ${{ matrix.variant == 'compat' }}
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: nextest
+      # Both variants need the locally built binary: `local` runs it directly,
+      # and `compat` runs it through scripts/nextest-without-rustup.sh.
+      - name: Download nextest binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cargo-nextest-${{ inputs.os }}-${{ inputs.rust-version }}
+          path: nextest-bin
+      - name: Download test archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nextest-tests-${{ inputs.os }}-${{ inputs.rust-version }}.tar.zst
+          path: nextest-archive
+      - name: Make nextest binary executable
+        run: chmod +x "$CARGO_NEXTEST"
+
+      - name: Create recording user config
+        if: ${{ matrix.variant == 'local' }}
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/nextest-config"
+          printf '[experimental]\nrecord = true\n\n[record]\nenabled = true\n' \
+            > "$RUNNER_TEMP/nextest-config/config.toml"
+          cat "$RUNNER_TEMP/nextest-config/config.toml"
+
+      - name: Test with locally built nextest
+        if: ${{ matrix.variant == 'local' }}
+        run: |
+          "$CARGO_NEXTEST" nextest run --profile ci \
+            --user-config-file "$RUNNER_TEMP/nextest-config/config.toml" \
+            --archive-file "$TEST_ARCHIVE" \
+            --extract-to "$GITHUB_WORKSPACE" \
+            --workspace-remap "$GITHUB_WORKSPACE"
+
+      - name: Create portable archive from recorded run
+        if: ${{ matrix.variant == 'local' && !cancelled() }}
+        run: |
+          "$CARGO_NEXTEST" nextest store export latest \
+            --user-config-file "$RUNNER_TEMP/nextest-config/config.toml" \
+            --archive-file "$RUNNER_TEMP/nextest-run-$ARTIFACT_SUFFIX.zip"
+
+      - name: Upload recorded run archive
+        if: ${{ matrix.variant == 'local' && !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/nextest-run-${{ inputs.os }}-${{ inputs.rust-version }}.zip
+          archive: false
+
+      - name: Upload results
+        # Run this step even if the test step fails
+        if: ${{ matrix.variant == 'local' && !cancelled() }}
+        uses: trunk-io/analytics-uploader@9886de74a788c450c793109577a4d97bfb3e799f # v2.1.8
+        with:
+          # Path to your test results.
+          junit-paths: target/nextest/ci/junit.xml
+          # Provide your Trunk organization slug.
+          org-slug: nextest-rs
+          # Provide your Trunk API token as a GitHub secret.
+          token: ${{ secrets.TRUNK_API_TOKEN }} # zizmor: ignore[secrets-outside-env]
+        continue-on-error: true
+
+      - name: Copy JUnit report for upload
+        if: ${{ matrix.variant == 'local' && !cancelled() }}
+        run: cp target/nextest/ci/junit.xml "target/nextest/ci/junit-$ARTIFACT_SUFFIX.xml"
+
+      - name: Upload JUnit report
+        if: ${{ matrix.variant == 'local' && !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: target/nextest/ci/junit-${{ inputs.os }}-${{ inputs.rust-version }}.xml
+          archive: false
+          if-no-files-found: error
+
+      - name: Test with latest nextest release
+        if: ${{ matrix.variant == 'compat' }}
+        run: |
+          cargo nextest run --profile ci \
+            --archive-file "$TEST_ARCHIVE" \
+            --extract-to "$GITHUB_WORKSPACE" \
+            --workspace-remap "$GITHUB_WORKSPACE"
+
+      - name: Test without rustup wrappers
+        if: ${{ matrix.variant == 'compat' }}
+        env:
+          RUSTUP_AVAILABLE: 1
+        run: |
+          ./scripts/nextest-without-rustup.sh run --profile ci \
+            --archive-file "$TEST_ARCHIVE" \
+            --extract-to "$GITHUB_WORKSPACE" --extract-overwrite \
+            --workspace-remap "$GITHUB_WORKSPACE"
