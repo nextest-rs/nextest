@@ -305,6 +305,63 @@ jobs:
             --target x86_64-pc-windows-gnu --archive-file target/fixture-archive.tar.zst \
             --package cdylib-example --package nextest-derive
 
+      - name: Check how Wine starts up
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          WINEDEBUG: "-all"
+        run: |
+          new_prefix() {
+            WINEPREFIX="$(mktemp -d)/prefix"
+            export WINEPREFIX
+          }
+          # Start two processes at once, and succeed only if both do.
+          run_two() {
+            timeout 60 wine cmd /c "exit 0" & first=$!
+            timeout 60 wine cmd /c "exit 0" & second=$!
+            ok=0
+            wait "$first" || ok=1
+            wait "$second" || ok=1
+            return "$ok"
+          }
+          # Wait for the background server to exit by itself.
+          wait_for_server_exit() {
+            for _ in $(seq 60); do
+              pgrep -f wineserver > /dev/null || return 0
+              sleep 0.5
+            done
+            echo "server still running after 30 seconds"
+            return 1
+          }
+
+          tries=30
+
+          passed=0
+          for _ in $(seq "$tries"); do
+            wait_for_server_exit || true
+            new_prefix
+            if run_two; then passed=$((passed + 1)); fi
+          done
+          echo "RESULT: not set up: $passed of $tries passed"
+
+          passed=0
+          for _ in $(seq "$tries"); do
+            new_prefix
+            timeout 60 wine wineboot --init
+            if run_two; then passed=$((passed + 1)); fi
+          done
+          echo "RESULT: right after setup: $passed of $tries passed"
+
+          passed=0
+          stopped=0
+          new_prefix
+          timeout 60 wine wineboot --init
+          for _ in $(seq "$tries"); do
+            if wait_for_server_exit; then stopped=$((stopped + 1)); fi
+            if run_two; then passed=$((passed + 1)); fi
+          done
+          echo "RESULT: set up, server stopped: $passed of $tries passed (server had stopped in $stopped)"
+
       # This ensures that for target binaries, we always use the libdir in the archive, never the
       # one installed by rustup.
       - name: Remove x86_64-pc-windows-gnu target from rustup
