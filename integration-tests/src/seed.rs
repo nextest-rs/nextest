@@ -193,9 +193,6 @@ pub fn make_seed_archive(workspace_dir: &Utf8Path, file_name: &Utf8Path) -> colo
     // Now build a nextest archive, using the temporary directory as the target dir.
     let mut cli = CargoNextestCli::for_script()?;
 
-    // Set the environment variables after getting the CLI -- this avoids
-    // rebuilds due to the variables changing.
-    //
     // TODO: We shouldn't alter the global state of this process -- instead,
     // set_env_vars_for_script should be part of nextest_cli.rs.
     set_env_vars_for_script();

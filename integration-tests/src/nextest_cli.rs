@@ -13,6 +13,7 @@ use std::os::windows::io::AsRawHandle as _;
 use std::{
     borrow::Cow,
     collections::HashMap,
+    env::consts::EXE_SUFFIX,
     ffi::OsString,
     fmt,
     io::{self, Read, Write},
@@ -55,39 +56,24 @@ impl CargoNextestCli {
 
     /// Creates a new CargoNextestCli instance for use in a setup script.
     ///
-    /// Scripts don't have access to `CARGO_BIN_EXE_*` or `NEXTEST_BIN_EXE_*` environment
-    /// variables, so we run `cargo run --bin cargo-nextest-dup nextest debug current-exe` instead.
+    /// Scripts don't have access to `CARGO_BIN_EXE_*` or `NEXTEST_BIN_EXE_*`
+    /// environment variables, so we look for `cargo-nextest-dup` next to the
+    /// setup script's own binary.
     pub fn for_script() -> Result<Self> {
-        let cargo_bin = cargo_bin();
-        let mut command = std::process::Command::new(&cargo_bin);
-        command.args([
-            "run",
-            "--bin",
-            "cargo-nextest-dup",
-            "--",
-            "nextest",
-            "debug",
-            "current-exe",
-        ]);
-        let output = command.output().wrap_err("failed to get current exe")?;
-
-        let output = CargoNextestOutput {
-            command: Box::new(command),
-            exit_status: output.status,
-            stdout: output.stdout,
-            stderr: output.stderr,
-        };
-
-        if !output.exit_status.success() {
-            bail!("failed to get current exe:\n\n{output:?}");
+        let current_exe =
+            std::env::current_exe().wrap_err("failed to get the setup script's path")?;
+        let current_exe = Utf8PathBuf::try_from(current_exe)
+            .wrap_err("the setup script's path is not valid UTF-8")?;
+        let bin = current_exe.with_file_name(format!("cargo-nextest-dup{EXE_SUFFIX}"));
+        if !bin.is_file() {
+            bail!(
+                "`{bin}` not found (it is built along with the integration tests: \
+                 try running `cargo build --package integration-tests --bins`)"
+            );
         }
 
-        // The output is the path to the current exe.
-        let exe =
-            String::from_utf8(output.stdout).wrap_err("current exe output isn't valid UTF-8")?;
-
         Ok(Self {
-            bin: Utf8PathBuf::from(exe.trim_end()),
+            bin,
             args: vec!["nextest".to_owned()],
             envs: HashMap::new(),
             envs_remove: Vec::new(),
