@@ -202,6 +202,18 @@ jobs:
           echo "TEMP=D:\a\_temp" >> $GITHUB_ENV
           echo "TMP=D:\a\_temp" >> $GITHUB_ENV
         shell: bash
+      - name: Show Windows disk information
+        if: ${{ runner.os == 'Windows' && runner.environment != 'github-hosted' }}
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Get-Volume | Format-Table -AutoSize
+          Get-PhysicalDisk | Format-Table FriendlyName, MediaType, BusType, Size
+          "workspace: $env:GITHUB_WORKSPACE"
+          "temp: $env:TEMP"
+          "runner temp: $env:RUNNER_TEMP"
+          Get-MpComputerStatus | Format-List RealTimeProtectionEnabled
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
