@@ -95,11 +95,12 @@ jobs:
   build-and-test:
     name: Build and test
     # Use Namespace's runners. Jobs run in forks stay on GHA runners.
+    #
+    # (arm64 Linux stays on GHA runners because as of 2026-12 they are faster.)
     runs-on: >-
       ${{
         github.repository == 'nextest-rs/nextest' && (
           (matrix.os == 'ubuntu-latest' && 'namespace-profile-nextest-linux-amd64')
-          || (matrix.os == 'ubuntu-24.04-arm' && 'namespace-profile-nextest-linux-arm64')
           || (matrix.os == 'macos-latest' && 'namespace-profile-nextest-macos')
           || (matrix.os == 'windows-latest' && 'namespace-profile-nextest-windows')
         )
