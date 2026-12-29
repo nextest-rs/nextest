@@ -76,6 +76,7 @@ Every Rust source file must start with:
 - **Restricted visibility**: Use `pub(crate)` and `pub(super)` liberally (237 uses in nextest-runner)
 - **Non-exhaustive in stable crates**: The `nextest-metadata` crate has a stable API and public types there should be `#[non_exhaustive]` for forward compatibility. Internal crates like `nextest-runner` do not have stable APIs, so `#[non_exhaustive]` is not required (though error types may still use it).
 - **Named constructors over `From`**: Don't add new `From` impls for conversions between domain types. Use a named constructor or method instead (e.g., `PackageSpec::new`), so that conversions are visible at the call site.
+- **`FromStr` for parsing strings**: To parse a type from a string, implement `FromStr` rather than adding a `parse` or `from_*_str` constructor. If the type can also be deserialized from a string, put the parsing logic in `FromStr` and call it from the serde visitor, not the other way around.
 
 ### Error handling
 
