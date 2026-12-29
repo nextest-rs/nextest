@@ -199,6 +199,11 @@ fn handle_help_output(err: clap::Error, early_args: &EarlyArgs) {
         return;
     }
 
+    // Logging is normally set up after arguments are parsed, but --help is
+    // translated by clap to a parse error. Without this, warnings about the
+    // pager would be lost.
+    early_args.color.init();
+
     let early_config = EarlyUserConfig::load(early_args.user_config_location());
     let (pager, paginate) = early_args.resolve_pager(&early_config.pager, early_config.paginate);
     let mut paged = PagedOutput::request_pager(&pager, paginate, &early_config.streampager);
