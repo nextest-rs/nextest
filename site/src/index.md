@@ -101,7 +101,7 @@ hide:
 
     ---
 
-    Powers Rust development at every scale, from independent open source projects to the world's largest tech companies. Downloaded millions of times a week, and available under the [Apache 2.0 license](https://github.com/nextest-rs/nextest/blob/main/LICENSE-APACHE).
+    Powers Rust development at every scale, from independent open source projects to the world's largest tech companies.
 
     [:octicons-arrow-right-24: Download statistics](docs/downloads.md)
 
