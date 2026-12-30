@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `ParsedLeaf`, `GenericGlob`, `AndOperator`, `OrOperator`, `NotOperator`, and `DifferenceOperator` are now exported. Previously, these types were part of the public API but could not be named. ([#3776], [#3789])
+
+  Thanks [noxware](https://github.com/noxware) for your first contribution!
+
+### Fixed
+
+- `ParsedExpr::parse` now returns an error for all invalid input, matching `Filterset::parse`. Previously, if the parser could recover from an error (for example, with `all(aaa)` or `test(foo`), `ParsedExpr::parse` returned an expression and discarded the error. Thanks [baimocn](https://github.com/baimocn) for your first contribution! ([#3793])
+
+[#3776]: https://github.com/nextest-rs/nextest/pull/3776
+[#3789]: https://github.com/nextest-rs/nextest/pull/3789
+[#3793]: https://github.com/nextest-rs/nextest/pull/3793
+
 ## [0.23.0] - 2026-10-07
 
 ### Changed

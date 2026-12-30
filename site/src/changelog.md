@@ -10,6 +10,35 @@ toc_depth: 1
 This page documents new features and bugfixes for cargo-nextest. Please see the [stability
 policy](https://nexte.st/docs/stability/) for how versioning works with cargo-nextest.
 
+## Unreleased
+
+### Added
+
+- To choose a [pager](https://nexte.st/docs/user-config/pager/) through the environment, set the new [`NEXTEST_PAGER`](https://nexte.st/docs/user-config/pager/#environment-variables) environment variable. It overrides the `pager` and `paginate` settings in user configuration. To turn off paging, set it to `cat` or to an empty string. ([#3798])
+
+### Changed
+
+- If the `AI_AGENT` environment variable is set to a non-empty value, nextest no longer uses a pager. Some coding agents run commands in a terminal but can't quit a pager, so commands like `cargo nextest --help` could hang. To use a pager anyway, set `NEXTEST_PAGER`. ([#3798])
+
+### Fixed
+
+- When extracting an [archive](https://nexte.st/docs/ci-features/archiving/), nextest now creates the directory that Cargo provides to tests as `CARGO_TARGET_TMPDIR`. Previously, tests that wrote to this directory could fail because it didn't exist. Thanks [erendirek](https://github.com/erendirek) for your first contribution! ([#3792])
+
+  `CARGO_TARGET_TMPDIR` is set at build time, so these tests still need the target directory to be at the same path on both machines. There is no runtime `NEXTEST_` alternative yet. For more information, see [_Making tests relocatable_](https://nexte.st/docs/ci-features/archiving/#making-tests-relocatable).
+
+- Nextest now matches Cargo's behavior in a few more cases involving [Cargo configuration](https://doc.rust-lang.org/cargo/reference/config.html):
+  - If several `--config` arguments set the same key, nextest now uses the last one. Previously, nextest used the first one, and always preferred `KEY=VALUE` arguments to files. ([#3786])
+  - A [target runner](https://nexte.st/docs/features/target-runners/) for the exact target triple now always takes precedence over one in a `target.'cfg(..)'` table. Previously, a `cfg()` runner was used if it was in a configuration source with higher precedence. ([#3787])
+  - Fixed a panic when `--config` overrode the value of an environment variable that was set with `relative = true` in a configuration file. The new value is now resolved against the current directory. Thanks [erendirek](https://github.com/erendirek)! ([#3785])
+- Warnings about the pager are now shown with `--help`. Previously, they were lost. ([#3796])
+
+[#3785]: https://github.com/nextest-rs/nextest/pull/3785
+[#3786]: https://github.com/nextest-rs/nextest/pull/3786
+[#3787]: https://github.com/nextest-rs/nextest/pull/3787
+[#3792]: https://github.com/nextest-rs/nextest/pull/3792
+[#3796]: https://github.com/nextest-rs/nextest/pull/3796
+[#3798]: https://github.com/nextest-rs/nextest/pull/3798
+
 ## [0.9.154] - 2026-12-14
 
 ### Added
