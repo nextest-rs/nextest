@@ -28,10 +28,23 @@ definitions:
         {%- endif -%}
 
     - &page_icon >-
-        {%- if page.is_homepage -%}
+        {%- if page.meta.get("social_background") -%}
+        {%- elif page.is_homepage -%}
           {{ page.meta.get("icon", config.theme.icon.logo) }}
         {%- else -%}
           {{ page.meta.get("icon", "") }}
+        {%- endif -%}
+
+    # A page can set `social_background` to an image to draw behind the text.
+    # Zensical paints the color over the image, so ensure that only one of image
+    # and color are set. The icon is left out as well, to make room for the
+    # image.
+    - &background_image >-
+        {{ page.meta.get("social_background", "") }}
+
+    - &background_color >-
+        {%- if not page.meta.get("social_background") -%}
+          #045
         {%- endif -%}
 
     - &page_description >-
@@ -47,7 +60,8 @@ definitions:
 size: { width: 2400, height: 1260 }
 layers:
     - background:
-          color: "#045"
+          color: *background_color
+          image: *background_image
 
     - size: { width: 1664, height: 72 }
       offset: { x: 128, y: 128 }

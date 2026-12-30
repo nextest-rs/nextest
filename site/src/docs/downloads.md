@@ -1,6 +1,7 @@
 ---
 icon: material/chart-line
-description: How often cargo-nextest is downloaded, updated every week.
+description: How often cargo-nextest is downloaded.
+social_background: src/static/download-stats/social-card.png
 ---
 
 # Download statistics
