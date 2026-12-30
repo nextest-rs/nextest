@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-nextest"
-version = "0.9.154"
+version = "0.9.155"
 dependencies = [
  "camino",
  "camino-tempfile",
