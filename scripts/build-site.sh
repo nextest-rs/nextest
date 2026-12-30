@@ -2,6 +2,8 @@
 
 set -e -o pipefail
 
+./scripts/fetch-download-charts.sh
+
 cd site
 uv run zensical build --clean
 

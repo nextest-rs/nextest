@@ -2,3 +2,4 @@
 /.cache
 __pycache__/
 /src/site.egg-info/
+/src/static/download-stats/

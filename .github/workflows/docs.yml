@@ -5,6 +5,11 @@ on:
   pull_request:
     branches:
       - main
+  # The charts on the download statistics page are redrawn every Monday. GitHub
+  # can delay scheduled jobs by several hours, so we wait until Tuesday to pick
+  # them up.
+  schedule:
+    - cron: "17 3 * * 2"
 
 name: Docs
 
@@ -74,7 +79,7 @@ jobs:
             exit 1
           fi
       - name: Publish
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: cloudflare/wrangler-action@ebbaa1584979971c8614a24965b4405ff95890e0 # v4.0.0
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }} # zizmor: ignore[secrets-outside-env]

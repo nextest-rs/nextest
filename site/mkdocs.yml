@@ -99,6 +99,7 @@ nav:
                 - docs/installation/windows.md
                 - docs/installation/macos.md
           - "Benchmarks": docs/benchmarks/index.md
+          - "Download statistics": docs/downloads.md
           - "Stability policy": docs/stability/index.md
           - docs/contributing.md
           - changelog.md
