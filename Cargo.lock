@@ -19,12 +19,12 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "ahash"
-version = "0.8.12"
+version = "0.8.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a15f179cd60c4584b8a8c596927aadc462e27f2ca70c04e0071964a73ba7a75"
+checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "serde",
  "version_check",
@@ -1603,9 +1603,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi 7.2.0",
  "rand_core 0.10.1",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -1651,9 +1653,9 @@ dependencies = [
 
 [[package]]
 name = "guppy"
-version = "0.19.1"
+version = "0.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b313d0d6ffeb1b7583ad667b5f69790ad4f8372ce6e804ef14936aaa0774ece4"
+checksum = "4e466741c9bdd24a52c6d7f02a43519d70660de3e8046d6a145b156bd6e22138"
 dependencies = [
  "ahash",
  "camino",
@@ -1664,8 +1666,6 @@ dependencies = [
  "guppy-workspace-hack",
  "indexmap",
  "itertools 0.15.0",
- "nested",
- "once_cell",
  "pathdiff",
  "petgraph",
  "semver",
@@ -2537,12 +2537,6 @@ dependencies = [
  "security-framework-sys",
  "tempfile",
 ]
-
-[[package]]
-name = "nested"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca2b420f638f07fe83056b55ea190bb815f609ec5a35e7017884a10f78839c9e"
 
 [[package]]
 name = "newtype-uuid"
@@ -4438,9 +4432,9 @@ checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
 
 [[package]]
 name = "target-spec"
-version = "3.8.0"
+version = "3.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2167f2917356e351ec72d5ac30a86303da9c5340313fb70ef1c1b654c03d9962"
+checksum = "dddd95e2aee921a87faadbd480d6da21a3afed89cc0e3bf72fecf32db0bbacbc"
 dependencies = [
  "cfg-expr",
  "guppy-workspace-hack",
